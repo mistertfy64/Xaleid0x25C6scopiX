@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import gateway as gateway_module
+from gateway import pi_hardware
 
 
 def test_default_mode_runs_one_session_and_waits_for_upload(monkeypatch):
@@ -73,6 +74,7 @@ def test_mqtt_config_defaults_port_and_validates(monkeypatch):
     monkeypatch.delenv("MQTT_BROKER_PORT", raising=False)
     monkeypatch.delenv("MQTT_USER", raising=False)
     monkeypatch.delenv("MQTT_PASSWORD", raising=False)
+    monkeypatch.delenv("MQTT_TOPIC", raising=False)
 
     with pytest.raises(ValueError, match="missing mqtt broker url"):
         gateway_module.mqtt_config()
@@ -163,6 +165,7 @@ def test_mqtt_collector_batches_enriches_and_disconnects_in_single_session(monke
     disconnected = []
 
     monkeypatch.setattr(gateway_module, "read_machine_temp", lambda: 31.5)
+    monkeypatch.setattr(gateway_module, "read_dht11", lambda: (28.0, 62.0))
     monkeypatch.setattr(gateway_module.time, "time", lambda: 1700000000.0)
     monkeypatch.setattr(gateway_module, "enqueue", lambda batch: enqueued.append(batch))
     monkeypatch.setattr(
@@ -207,8 +210,20 @@ def test_mqtt_collector_batches_enriches_and_disconnects_in_single_session(monke
     send(json.dumps(second_payload))
     assert len(enqueued) == 1
     assert enqueued[0] == [
-        {**first_payload, "machine_temp": 31.5, "t": 1700000000.0},
-        {**second_payload, "machine_temp": 31.5, "t": 1700000000.0},
+        {
+            **first_payload,
+            "machine_temp": 31.5,
+            "dht_temp": 28.0,
+            "dht_humidity": 62.0,
+            "t": 1700000000.0,
+        },
+        {
+            **second_payload,
+            "machine_temp": 31.5,
+            "dht_temp": 28.0,
+            "dht_humidity": 62.0,
+            "t": 1700000000.0,
+        },
     ]
     assert flushes == [True]
     assert disconnected == [True]
@@ -220,6 +235,7 @@ def test_mqtt_collector_loop_mode_flushes_non_blocking_without_disconnect(monkey
     disconnected = []
 
     monkeypatch.setattr(gateway_module, "read_machine_temp", lambda: None)
+    monkeypatch.setattr(gateway_module, "read_dht11", lambda: (None, None))
     monkeypatch.setattr(gateway_module.time, "time", lambda: 1700000001.0)
     monkeypatch.setattr(gateway_module, "enqueue", lambda batch: enqueued.append(batch))
     monkeypatch.setattr(
@@ -271,3 +287,123 @@ def test_queued_session_preserves_session_id_across_retries(tmp_path, monkeypatc
     assert gateway_module.oldest_queued() is None
     assert len(seen_session_ids) == 2
     assert seen_session_ids[0] == seen_session_ids[1] == session_id
+
+
+def test_enrich_reading_falls_back_to_dht11_temp_when_lm35_unavailable(monkeypatch):
+    monkeypatch.setattr(gateway_module, "read_machine_temp", lambda: None)
+    monkeypatch.setattr(gateway_module, "read_dht11", lambda: (29.0, 64.0))
+    monkeypatch.setattr(gateway_module.time, "time", lambda: 1700000123.0)
+
+    reading = gateway_module.enrich_reading(_sensor_payload())
+
+    assert reading["machine_temp"] == 29.0
+    assert reading["dht_temp"] == 29.0
+    assert reading["dht_humidity"] == 64.0
+    assert reading["t"] == 1700000123.0
+    assert "distance_cm" not in reading
+    assert "servo_angle" not in reading
+
+
+def test_dht11_reader_retries_rate_limits_and_handles_stale_cache():
+    now = [100.0]
+
+    class FakeDHT:
+        def __init__(self):
+            self.calls = 0
+            self.fail = False
+            self.exited = False
+
+        @property
+        def temperature(self):
+            self.calls += 1
+            if self.fail or self.calls == 1:
+                raise RuntimeError("checksum error")
+            return 27.4
+
+        @property
+        def humidity(self):
+            return 58.2
+
+        def exit(self):
+            self.exited = True
+
+    fake_dht = FakeDHT()
+    reader = pi_hardware.DHT11Reader(
+        device=fake_dht,
+        min_interval_seconds=2.0,
+        max_stale_seconds=10.0,
+        retries=3,
+        retry_delay_seconds=0.0,
+        clock=lambda: now[0],
+        sleep=lambda _: None,
+    )
+
+    # First attempt fails transiently, second succeeds
+    assert reader.read() == (27.4, 58.2)
+    assert fake_dht.calls == 2
+
+    # Within 2s rate-limit window, cached value is returned without re-reading hardware
+    now[0] = 101.0
+    assert reader.read() == (27.4, 58.2)
+    assert fake_dht.calls == 2
+
+    # After 2s if sensor fails temporarily, returns cached value within stale window
+    fake_dht.fail = True
+    now[0] = 105.0
+    assert reader.read() == (27.4, 58.2)
+
+    # Once past max_stale_seconds, returns (None, None)
+    now[0] = 115.0
+    assert reader.read() == (None, None)
+
+    reader.close()
+    assert fake_dht.exited is True
+
+
+def test_proximity_servo_opens_at_10cm_holds_3s_and_returns_to_0():
+    angles = []
+    detached = []
+    controller = pi_hardware.ProximityServoController(
+        threshold_cm=10.0,
+        idle_angle=0.0,
+        active_angle=90.0,
+        hold_seconds=3.0,
+        settle_seconds=0.4,
+        detach_on_idle=True,
+        read_distance_cm=lambda: 50.0,
+        set_angle=angles.append,
+        detach_servo=lambda: detached.append(True),
+    )
+
+    # Idle when distance > 10 cm or invalid
+    assert controller.step(25.0, now=0.0) == 0.0
+    assert controller.step(None, now=0.5) == 0.0
+    assert controller.step(0.0, now=0.6) == 0.0
+    assert angles == []
+
+    # Object detected at exactly 10.0 cm -> move 0 -> 90 deg
+    assert controller.step(10.0, now=1.0) == 90.0
+    assert angles == [90.0]
+
+    # Staying within 10 cm does not re-command servo
+    assert controller.step(6.5, now=1.5) == 90.0
+    assert angles == [90.0]
+
+    # Object leaves (> 10 cm): must hold at 90 deg for 3.0 s
+    assert controller.step(40.0, now=2.5) == 90.0
+    assert controller.step(40.0, now=4.4) == 90.0
+    assert angles == [90.0]
+
+    # Object briefly returns before 3.0 s elapses -> hold timer resets
+    assert controller.step(8.0, now=4.45) == 90.0
+    assert controller.step(40.0, now=6.0) == 90.0
+    assert angles == [90.0]
+
+    # 3.0 s after last detection (4.45 + 3.0 = 7.45) -> return to 0 deg
+    assert controller.step(40.0, now=7.45) == 0.0
+    assert angles == [90.0, 0.0]
+    assert detached == []
+
+    # After settle_seconds (0.4 s), servo detaches to avoid jitter
+    assert controller.step(40.0, now=7.9) == 0.0
+    assert detached == [True]

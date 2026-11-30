@@ -3,4 +3,6 @@ pyserial
 python-dotenv
 adafruit-blinka
 adafruit-circuitpython-ads1x15
+adafruit-circuitpython-dht
+gpiozero
 paho-mqtt

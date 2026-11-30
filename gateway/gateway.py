@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import random
+import signal
 import sqlite3
 import time
 from urllib.parse import urlsplit
@@ -13,6 +14,11 @@ import uuid
 
 import requests
 from dotenv import load_dotenv
+
+try:
+    from . import pi_hardware
+except ImportError:
+    import pi_hardware
 
 load_dotenv(Path(__file__).with_name(".env"))
 
@@ -25,6 +31,8 @@ LM35_SAMPLES = 5
 LM35_MILLIVOLTS_PER_C = 10
 _lm35_channel = None
 _lm35_unavailable = False
+_dht11_reader = None
+_proximity_servo = None
 
 
 def queue_connection():
@@ -243,12 +251,46 @@ def read_machine_temp():
     return round(voltage * 1000 / LM35_MILLIVOLTS_PER_C, 1)
 
 
+def read_dht11():
+    global _dht11_reader
+    if _dht11_reader is None:
+        _dht11_reader = pi_hardware.DHT11Reader()
+    return _dht11_reader.read()
+
+
+def enrich_reading(reading):
+    dht_temp, dht_humidity = read_dht11()
+    machine_temp = read_machine_temp()
+    if machine_temp is None and dht_temp is not None:
+        machine_temp = dht_temp
+    reading["machine_temp"] = machine_temp
+    reading["dht_temp"] = dht_temp
+    reading["dht_humidity"] = dht_humidity
+    reading["t"] = time.time()
+    return reading
+
+
+def start_proximity_servo():
+    global _proximity_servo
+    if _proximity_servo is None:
+        _proximity_servo = pi_hardware.ProximityServoController()
+    return _proximity_servo.start()
+
+
+def close_pi_hardware():
+    global _dht11_reader, _proximity_servo
+    if _proximity_servo is not None:
+        _proximity_servo.stop()
+        _proximity_servo = None
+    if _dht11_reader is not None:
+        _dht11_reader.close()
+        _dht11_reader = None
+
+
 def collect_session(read, n):
     readings = []
     for _ in range(n):
-        reading = read()
-        reading["machine_temp"] = read_machine_temp()
-        reading["t"] = time.time()
+        reading = enrich_reading(read())
         readings.append(reading)
         print("reading:", reading)
         time.sleep(1)
@@ -366,8 +408,7 @@ class MqttSessionCollector:
             print(f"Ignoring invalid sensor reading on {msg.topic} ({error}): {payload}")
             return
 
-        reading["machine_temp"] = read_machine_temp()
-        reading["t"] = time.time()
+        enrich_reading(reading)
         self.buffer.append(reading)
         print("reading:", reading)
 
@@ -411,32 +452,47 @@ if __name__ == "__main__":
                     help="mqtt password, supersedes environment variable if specified")
     ap.add_argument("--mqtt-topic", type=str, default=None,
                     help="mqtt topic filter to subscribe to (default: vsm/sensor/+)")
+    ap.add_argument("--no-proximity-servo", action="store_true",
+                    help="disable HC-SR04 + servo proximity controller")
     args = ap.parse_args()
+
+    def _handle_sigterm(signum, frame):
+        raise SystemExit(0)
+
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_sigterm)
 
     init_queue()
     flush_queue(wait_for_retry=False)
-    if args.fake:
-        run_sessions(fake_reading, args.n, loop=args.loop)
-    elif args.port:
-        import serial
+    if not args.no_proximity_servo:
+        start_proximity_servo()
+    try:
+        if args.fake:
+            run_sessions(fake_reading, args.n, loop=args.loop)
+        elif args.port:
+            import serial
 
-        with serial.Serial(args.port, args.baud, timeout=2) as ser:
-            run_sessions(lambda: read_serial(ser), args.n, loop=args.loop)
-    else:
-        broker_url, broker_port, mqtt_user, mqtt_password, mqtt_topic = mqtt_config(
-            broker_url=args.mqtt_broker_url,
-            broker_port=args.mqtt_broker_port,
-            username=args.mqtt_user,
-            password=args.mqtt_password,
-            topic=args.mqtt_topic,
-        )
-        run_mqtt(
-            broker_url,
-            broker_port,
-            args.n,
-            loop=args.loop,
-            username=mqtt_user,
-            password=mqtt_password,
-            topic=mqtt_topic,
-        )
+            with serial.Serial(args.port, args.baud, timeout=2) as ser:
+                run_sessions(lambda: read_serial(ser), args.n, loop=args.loop)
+        else:
+            broker_url, broker_port, mqtt_user, mqtt_password, mqtt_topic = mqtt_config(
+                broker_url=args.mqtt_broker_url,
+                broker_port=args.mqtt_broker_port,
+                username=args.mqtt_user,
+                password=args.mqtt_password,
+                topic=args.mqtt_topic,
+            )
+            run_mqtt(
+                broker_url,
+                broker_port,
+                args.n,
+                loop=args.loop,
+                username=mqtt_user,
+                password=mqtt_password,
+                topic=mqtt_topic,
+            )
+    except KeyboardInterrupt:
+        pass
+    finally:
+        close_pi_hardware()
 
