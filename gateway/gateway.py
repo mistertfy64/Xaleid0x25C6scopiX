@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -87,11 +88,106 @@ def defer_queued(session_id, attempts):
 
 MQTT_DEFAULT_PORT = 1883
 MQTT_DEFAULT_TOPIC = "vsm/sensor/+"
+SENSOR_READING_FIELDS = (
+    "node_id",
+    "seq",
+    "hr",
+    "spo2",
+    "body_temp",
+    "amb_temp",
+    "bus_v",
+    "current_ma",
+    "power_mw",
+    "finger",
+    "uptime_ms",
+)
+_OPTIONAL_NUMERIC_FIELDS = (
+    "hr",
+    "spo2",
+    "body_temp",
+    "amb_temp",
+    "bus_v",
+    "current_ma",
+    "power_mw",
+)
+_FAKE_START_MONOTONIC = time.monotonic()
+_fake_seq = 0
 
 
-def fake_reading():
-    return {"hr": random.randint(60, 90), "spo2": random.randint(95, 100),
-            "body_temp": round(random.uniform(36.2, 37.2), 1)}
+def _is_non_negative_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_optional_finite_number(value):
+    if value is None:
+        return True
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value)
+
+
+def parse_sensor_reading(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("reading must be a JSON object")
+
+    missing = [field for field in SENSOR_READING_FIELDS if field not in raw]
+    if missing:
+        raise ValueError(f"missing required fields: {', '.join(missing)}")
+
+    node_id = raw["node_id"]
+    if not isinstance(node_id, str) or not node_id.strip():
+        raise ValueError("node_id must be a non-empty string")
+
+    seq = raw["seq"]
+    if not _is_non_negative_int(seq):
+        raise ValueError("seq must be a non-negative integer")
+
+    for field in _OPTIONAL_NUMERIC_FIELDS:
+        if not _is_optional_finite_number(raw[field]):
+            raise ValueError(f"{field} must be a finite number or null")
+
+    finger = raw["finger"]
+    if not isinstance(finger, bool):
+        raise ValueError("finger must be a boolean")
+
+    uptime_ms = raw["uptime_ms"]
+    if not _is_non_negative_int(uptime_ms):
+        raise ValueError("uptime_ms must be a non-negative integer")
+
+    return {
+        "node_id": node_id.strip(),
+        "seq": seq,
+        "hr": raw["hr"],
+        "spo2": raw["spo2"],
+        "body_temp": raw["body_temp"],
+        "amb_temp": raw["amb_temp"],
+        "bus_v": raw["bus_v"],
+        "current_ma": raw["current_ma"],
+        "power_mw": raw["power_mw"],
+        "finger": finger,
+        "uptime_ms": uptime_ms,
+    }
+
+
+def fake_reading(node_id="fake-node"):
+    global _fake_seq
+    seq = _fake_seq
+    _fake_seq += 1
+    bus_v = round(random.uniform(4.85, 5.15), 2)
+    current_ma = round(random.uniform(80.0, 160.0), 1)
+    return {
+        "node_id": node_id,
+        "seq": seq,
+        "hr": random.randint(60, 90),
+        "spo2": random.randint(95, 100),
+        "body_temp": round(random.uniform(36.2, 37.2), 2),
+        "amb_temp": round(random.uniform(24.0, 30.0), 2),
+        "bus_v": bus_v,
+        "current_ma": current_ma,
+        "power_mw": round(bus_v * current_ma, 1),
+        "finger": True,
+        "uptime_ms": int((time.monotonic() - _FAKE_START_MONOTONIC) * 1000),
+    }
 
 
 def mqtt_config(broker_url=None, broker_port=None, username=None, password=None, topic=None):
@@ -120,8 +216,8 @@ def read_serial(ser):
         line = ser.readline().decode(errors="ignore").strip()
         if line:
             try:
-                return json.loads(line)
-            except json.JSONDecodeError:
+                return parse_sensor_reading(json.loads(line))
+            except (json.JSONDecodeError, ValueError):
                 continue
 
 
@@ -260,12 +356,14 @@ class MqttSessionCollector:
     def on_message(self, client, userdata, msg):
         payload = msg.payload.decode("utf-8", errors="ignore").strip()
         try:
-            reading = json.loads(payload)
+            raw = json.loads(payload)
         except json.JSONDecodeError:
             print(f"Ignoring invalid JSON on {msg.topic}: {payload}")
             return
-        if not isinstance(reading, dict):
-            print(f"Ignoring non-object JSON on {msg.topic}: {payload}")
+        try:
+            reading = parse_sensor_reading(raw)
+        except ValueError as error:
+            print(f"Ignoring invalid sensor reading on {msg.topic} ({error}): {payload}")
             return
 
         reading["machine_temp"] = read_machine_temp()

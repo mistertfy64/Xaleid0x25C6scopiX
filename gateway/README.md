@@ -23,6 +23,29 @@ subscribes to the MQTT broker and batches `--n` readings per uploaded session
 (matching the ESP32 sensor node topic `vsm/sensor/<node_id>`). Pass `--port` to
 read from serial instead, or `--fake` to generate test readings.
 
+Each incoming sensor reading must be a JSON object matching the ESP32 sensor
+node payload (`null` when a sensor value is unavailable):
+
+```json
+{
+  "node_id": "node-1",
+  "seq": 12,
+  "hr": 72,
+  "spo2": 97,
+  "body_temp": 36.45,
+  "amb_temp": 28.10,
+  "bus_v": 5.01,
+  "current_ma": 123.4,
+  "power_mw": 618.2,
+  "finger": true,
+  "uptime_ms": 123456
+}
+```
+
+The gateway validates these fields (ignoring malformed or incomplete messages)
+and enriches each reading with `machine_temp` and `t` before queueing and
+uploading the session.
+
 The LM35 connects to ADS1115 A0; power the ADS1115 at 3.3 V and share ground
 with the Pi. Keep the LM35 output within the ADC input range. The gateway
 averages five voltage samples and converts at 10 mV/°C. If the ADS1115 or its
