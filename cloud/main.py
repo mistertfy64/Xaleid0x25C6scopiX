@@ -26,6 +26,8 @@ from pydantic import BaseModel
 load_dotenv(Path(__file__).with_name(".env"))
 
 DB = os.environ.get("VSM_DB", str(Path(__file__).with_name("vsm.db")))
+VSM_ENV = (os.environ.get("VSM_ENV", "production").strip().lower() or "production")
+IS_TESTING = VSM_ENV in ("testing", "test")
 TOKEN_TTL = 15 * 60  # seconds
 LOGIN_RATE_LIMIT = 5
 LOGIN_RATE_WINDOW = 60
@@ -108,13 +110,26 @@ cors_origins = [
     for origin in os.environ.get("VSM_CORS_ORIGINS", "").split(",")
     if origin.strip()
 ]
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=cors_origins,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Authorization", "Content-Type"],
-)
+if IS_TESTING:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
 init()
+
+
+@app.get("/config")
+def get_config():
+    return {"env": "testing" if IS_TESTING else "production", "testing": IS_TESTING}
 
 
 class LoginReq(BaseModel):

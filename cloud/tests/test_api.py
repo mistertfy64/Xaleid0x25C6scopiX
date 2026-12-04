@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("VSM_DB", str(tmp_path / "test.db"))
+    monkeypatch.setenv("VSM_ENV", "production")
     monkeypatch.setenv("VSM_CORS_ORIGINS", "https://dashboard.example.test")
     backend_path = Path(__file__).resolve().parents[1] / "main.py"
     module_name = f"cloud_main_test_{uuid.uuid4().hex}"
@@ -366,3 +367,58 @@ def test_ai_endpoints_are_rate_limited(api, monkeypatch):
     )
     assert limited.status_code == 429
     assert "Retry-After" in limited.headers
+
+
+def test_env_production_default_has_strict_cors(api):
+    _, client = api
+    cfg = client.get("/config")
+    assert cfg.status_code == 200
+    assert cfg.json() == {"env": "production", "testing": False}
+
+    disallowed = client.options(
+        "/login",
+        headers={
+            "Origin": "http://unlisted.example.test",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert "access-control-allow-origin" not in disallowed.headers
+
+    allowed = client.options(
+        "/login",
+        headers={
+            "Origin": "https://dashboard.example.test",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert allowed.headers.get("access-control-allow-origin") == "https://dashboard.example.test"
+
+
+def test_env_testing_relaxes_cors_and_exposes_testing_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("VSM_DB", str(tmp_path / "test_env.db"))
+    monkeypatch.setenv("VSM_ENV", "testing")
+    monkeypatch.setenv("VSM_CORS_ORIGINS", "")
+
+    backend_path = Path(__file__).resolve().parents[1] / "main.py"
+    module_name = f"cloud_main_testing_{uuid.uuid4().hex}"
+    spec = importlib.util.spec_from_file_location(module_name, backend_path)
+    backend = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = backend
+    try:
+        spec.loader.exec_module(backend)
+        with TestClient(backend.app) as client:
+            cfg = client.get("/config")
+            assert cfg.status_code == 200
+            assert cfg.json() == {"env": "testing", "testing": True}
+
+            preflight = client.options(
+                "/login",
+                headers={
+                    "Origin": "http://localhost:8080",
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            assert preflight.status_code == 200
+            assert preflight.headers.get("access-control-allow-origin") == "*"
+    finally:
+        sys.modules.pop(module_name, None)

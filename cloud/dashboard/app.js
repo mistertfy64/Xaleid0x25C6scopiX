@@ -208,12 +208,29 @@ function setMessage(element, message, success = false) {
   element.classList.toggle("success", success);
 }
 
-function getApiUrl() {
-  const url = new URL(document.querySelector("#api-url").value.trim());
-  if (url.protocol !== "https:" || !url.hostname || url.username || url.password) {
-    throw new Error("กรุณากรอก URL ของ API ที่ถูกต้องและใช้ HTTPS โดยไม่ฝังข้อมูลรับรองไว้ใน URL");
+async function resolveApiUrl() {
+  let url;
+  try {
+    url = new URL(document.querySelector("#api-url").value.trim());
+  } catch {
+    throw new Error("กรุณากรอก URL ของ API ที่ถูกต้อง");
   }
-  return url.href.replace(/\/+$/, "");
+  if (!url.hostname || url.username || url.password) {
+    throw new Error("กรุณากรอก URL ของ API ที่ถูกต้องโดยไม่ฝังข้อมูลรับรองไว้ใน URL");
+  }
+  const normalized = url.href.replace(/\/+$/, "");
+  if (url.protocol === "https:") {
+    return { apiUrl: normalized, isTesting: false };
+  }
+  if (url.protocol !== "http:") {
+    throw new Error("กรุณากรอก URL ที่ขึ้นต้นด้วย https:// (หรือ http:// เมื่อตั้งค่า VSM_ENV=testing)");
+  }
+  const configResp = await fetchWithTimeout(`${normalized}/config`, {}, 6000);
+  const config = await readJson(configResp);
+  if (!configResp.ok || config.testing !== true) {
+    throw new Error("เซิร์ฟเวอร์อยู่ในโหมด production กรุณาใช้ HTTPS (https://) หรือตั้งค่า VSM_ENV=testing");
+  }
+  return { apiUrl: normalized, isTesting: true };
 }
 
 async function readJson(response) {
@@ -229,9 +246,9 @@ loginForm.addEventListener("submit", async (event) => {
   setMessage(loginMessage, "");
   loginButton.disabled = true;
   try {
-    const apiUrl = getApiUrl();
+    const { apiUrl, isTesting } = await resolveApiUrl();
     const enteredUsername = document.querySelector("#username").value.trim();
-    const response = await fetch(`${apiUrl}/login`, {
+    const response = await fetchWithTimeout(`${apiUrl}/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -239,7 +256,7 @@ loginForm.addEventListener("submit", async (event) => {
         password: document.querySelector("#password").value,
         client: "viewer",
       }),
-    });
+    }, 10000);
     const result = await readJson(response);
     if (response.status === 429) {
       throw new Error("พยายามเข้าสู่ระบบมากเกินไป กรุณารอหนึ่งนาทีแล้วลองอีกครั้ง");
@@ -247,7 +264,10 @@ loginForm.addEventListener("submit", async (event) => {
     if (!response.ok || !result.success) {
       throw new Error("เข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบ URL และบัญชีผู้ดูแล");
     }
-    viewerSession = { apiUrl, token: result.token, userID: result.userID };
+    viewerSession = { apiUrl, token: result.token, userID: result.userID, isTesting };
+    secureLabel.textContent = isTesting
+      ? "โหมดทดสอบ · HTTP (VSM_ENV=testing)"
+      : "เชื่อมต่ออย่างปลอดภัย · HTTPS";
     document.querySelector("#password").value = "";
     document.querySelector("#identity").textContent = `ยินดีต้อนรับกลับมา · บัญชีผู้ดูแล (ID ${result.userID})`;
     if (!localStorage.getItem(PROFILE_STORAGE_KEY) && enteredUsername) {
@@ -264,7 +284,7 @@ loginForm.addEventListener("submit", async (event) => {
     }
   } catch (error) {
     setMessage(loginMessage, error instanceof TypeError
-      ? "เชื่อมต่อไม่ได้ กรุณาตรวจสอบ URL แบบ HTTPS เครือข่าย และการตั้งค่า CORS"
+      ? "เชื่อมต่อไม่ได้ กรุณาตรวจสอบ URL เครือข่าย และการตั้งค่า CORS (หรือ VSM_ENV=testing สำหรับ HTTP)"
       : error.message);
   } finally {
     loginButton.disabled = false;
