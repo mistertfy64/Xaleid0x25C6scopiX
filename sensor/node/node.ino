@@ -23,7 +23,7 @@
     - Adafruit MLX90614 Library
     - Adafruit INA219
     - LiquidCrystal I2C (using begin())
-    - PubSubClient (by Nick O'Leary)
+    - c (by Nick O'Leary)
 
   Copy secrets.example.h to secrets.h and fill in Wi-Fi/MQTT settings.
   secrets.h is git-ignored; never commit it.
