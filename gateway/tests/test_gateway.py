@@ -497,3 +497,45 @@ def test_maybe_alert_discord_disabled_when_env_missing_or_http(monkeypatch):
 
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "http://discord.com/api/webhooks/123/abc")
     assert gateway_module.maybe_alert_discord(crit_reading) is False
+
+
+def test_mqtt_collector_publishes_ack_and_deduplicates_retries(monkeypatch):
+    enqueued = []
+    published = []
+    subscribed = []
+
+    monkeypatch.setattr(gateway_module, "read_machine_temp", lambda: 30.0)
+    monkeypatch.setattr(gateway_module, "read_dht11", lambda: (None, None))
+    monkeypatch.setattr(gateway_module.time, "time", lambda: 1700000000.0)
+    monkeypatch.setattr(gateway_module, "enqueue", lambda batch: enqueued.append(batch))
+    monkeypatch.setattr(gateway_module, "flush_queue", lambda wait_for_retry: None)
+
+    fake_client = SimpleNamespace(
+        subscribe=lambda topic, qos=0: subscribed.append((topic, qos)),
+        publish=lambda topic, payload, qos=0: published.append((topic, json.loads(payload), qos)),
+        disconnect=lambda: None,
+    )
+    collector = gateway_module.MqttSessionCollector(n=2, loop=True)
+    collector.on_connect(fake_client, None, None, 0, None)
+    assert subscribed == [("vsm/sensor/+", 1)]
+
+    def send(payload):
+        msg = SimpleNamespace(topic=f"vsm/sensor/{payload['node_id']}", payload=json.dumps(payload).encode("utf-8"))
+        collector.on_message(fake_client, None, msg)
+
+    # First reading from node-1 (seq=5) -> accepted + ACK sent
+    send(_sensor_payload(node_id="node-1", seq=5, hr=72))
+    assert len(enqueued) == 0
+    assert published == [("vsm/ack/node-1", {"node_id": "node-1", "seq": 5}, 1)]
+
+    # Retried duplicate from node-1 (seq=5) -> NOT buffered again, but ACK re-sent
+    send(_sensor_payload(node_id="node-1", seq=5, hr=72))
+    assert len(enqueued) == 0
+    assert len(published) == 2
+    assert published[1] == ("vsm/ack/node-1", {"node_id": "node-1", "seq": 5}, 1)
+
+    # Same seq=5 from a DIFFERENT node (node-2) -> accepted + completes batch of 2
+    send(_sensor_payload(node_id="node-2", seq=5, hr=75))
+    assert len(enqueued) == 1
+    assert [r["node_id"] for r in enqueued[0]] == ["node-1", "node-2"]
+    assert published[2] == ("vsm/ack/node-2", {"node_id": "node-2", "seq": 5}, 1)

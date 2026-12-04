@@ -74,6 +74,22 @@ const int32_t SPO2_MIN             = 70;
 const int32_t SPO2_MAX             = 100;         // discard physiologically implausible results
 
 const char *TOPIC = "vsm/sensor/" NODE_ID;
+const char *ACK_TOPIC = "vsm/ack/" NODE_ID;
+
+const int PENDING_QUEUE_SIZE = 32;
+const unsigned long ACK_TIMEOUT_MS = 3000;
+const uint8_t MAX_RETRY_ATTEMPTS = 20;
+
+struct PendingReading {
+  bool active;
+  uint32_t seq;
+  char payload[320];
+  unsigned long lastSentMs;
+  uint8_t attempts;
+};
+
+PendingReading pendingQueue[PENDING_QUEUE_SIZE];
+int pendingCount = 0;
 
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
@@ -243,6 +259,96 @@ void setupWifi() {
   Serial.printf("Connecting to Wi-Fi \"%s\" (non-blocking)\n", WIFI_SSID);
 }
 
+void enqueuePending(uint32_t readingSeq, const char *payload) {
+  int slot = -1;
+  for (int i = 0; i < PENDING_QUEUE_SIZE; i++) {
+    if (!pendingQueue[i].active) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot == -1) {
+    // Buffer full: evict the oldest sequence to preserve the newest reading
+    slot = 0;
+    for (int i = 1; i < PENDING_QUEUE_SIZE; i++) {
+      if (pendingQueue[i].seq < pendingQueue[slot].seq) {
+        slot = i;
+      }
+    }
+    Serial.printf("[queue full] evicting unacked seq=%lu\n",
+                  (unsigned long)pendingQueue[slot].seq);
+    pendingCount--;
+  }
+  pendingQueue[slot].active = true;
+  pendingQueue[slot].seq = readingSeq;
+  strncpy(pendingQueue[slot].payload, payload, sizeof(pendingQueue[slot].payload) - 1);
+  pendingQueue[slot].payload[sizeof(pendingQueue[slot].payload) - 1] = '\0';
+  pendingQueue[slot].lastSentMs = 0;
+  pendingQueue[slot].attempts = 0;
+  pendingCount++;
+}
+
+void ackPending(uint32_t ackedSeq) {
+  for (int i = 0; i < PENDING_QUEUE_SIZE; i++) {
+    if (pendingQueue[i].active && pendingQueue[i].seq == ackedSeq) {
+      pendingQueue[i].active = false;
+      if (pendingCount > 0) pendingCount--;
+      Serial.printf("[ack] seq=%lu (pending=%d)\n",
+                    (unsigned long)ackedSeq, pendingCount);
+      return;
+    }
+  }
+}
+
+void onMqttMessage(char *topic, byte *payload, unsigned int length) {
+  if (strcmp(topic, ACK_TOPIC) != 0) return;
+  char buf[128];
+  unsigned int copyLen = length < (sizeof(buf) - 1) ? length : (sizeof(buf) - 1);
+  memcpy(buf, payload, copyLen);
+  buf[copyLen] = '\0';
+
+  const char *seqPos = strstr(buf, "\"seq\"");
+  if (!seqPos) return;
+  const char *colon = strchr(seqPos, ':');
+  if (!colon) return;
+  uint32_t ackedSeq = (uint32_t)strtoul(colon + 1, nullptr, 10);
+  ackPending(ackedSeq);
+}
+
+void processPendingPublishes() {
+  if (!mqtt.connected() || pendingCount == 0) return;
+  unsigned long now = millis();
+
+  // Pick the oldest pending reading (lowest seq) for FIFO delivery
+  int oldestIdx = -1;
+  for (int i = 0; i < PENDING_QUEUE_SIZE; i++) {
+    if (!pendingQueue[i].active) continue;
+    if (oldestIdx == -1 || pendingQueue[i].seq < pendingQueue[oldestIdx].seq) {
+      oldestIdx = i;
+    }
+  }
+  if (oldestIdx == -1) return;
+
+  PendingReading &item = pendingQueue[oldestIdx];
+  if (item.attempts > 0 && now - item.lastSentMs < ACK_TIMEOUT_MS) return;
+
+  if (item.attempts >= MAX_RETRY_ATTEMPTS) {
+    Serial.printf("[dropped] seq=%lu after %u attempts\n",
+                  (unsigned long)item.seq, item.attempts);
+    item.active = false;
+    if (pendingCount > 0) pendingCount--;
+    return;
+  }
+
+  if (mqtt.publish(TOPIC, item.payload)) {
+    item.lastSentMs = now;
+    item.attempts++;
+    Serial.printf("%s seq=%lu attempt=%u %s\n",
+                  item.attempts == 1 ? "[sent]" : "[retry]",
+                  (unsigned long)item.seq, item.attempts, item.payload);
+  }
+}
+
 void maintainMqtt() {
   if (WiFi.status() != WL_CONNECTED || mqtt.connected()) return;
   unsigned long now = millis();
@@ -254,7 +360,9 @@ void maintainMqtt() {
   String clientId = String("vsm-") + NODE_ID;
   bool ok = mqtt.connect(clientId.c_str(), MQTT_USER, MQTT_PASSWORD);
   if (ok) {
-    Serial.println("MQTT connected");
+    mqtt.subscribe(ACK_TOPIC);
+    Serial.printf("MQTT connected; subscribed to %s (pending=%d)\n",
+                  ACK_TOPIC, pendingCount);
   } else {
     Serial.printf("MQTT connect failed, state=%d (retry in %lus)\n",
                   mqtt.state(), MQTT_RETRY_MS / 1000);
@@ -468,23 +576,28 @@ void publishReading() {
   jsonNumber(curMa, sizeof curMa, inaOk ? currentMa : NAN, 1);
   jsonNumber(pwrMw, sizeof pwrMw, inaOk ? powerMw : NAN, 1);
 
+  uint32_t currentSeq = seq++;
   char payload[320];
   snprintf(payload, sizeof payload,
            "{\"node_id\":\"%s\",\"seq\":%lu,\"hr\":%s,\"spo2\":%s,"
            "\"body_temp\":%s,\"amb_temp\":%s,\"bus_v\":%s,"
            "\"current_ma\":%s,\"power_mw\":%s,\"finger\":%s,\"uptime_ms\":%lu}",
-           NODE_ID, (unsigned long)seq, hr, spo2, temp, amb, busV, curMa, pwrMw,
+           NODE_ID, (unsigned long)currentSeq, hr, spo2, temp, amb, busV, curMa, pwrMw,
            (maxOk && finger) ? "true" : "false", now);
-  seq++;
 
-  bool sent = mqtt.connected() && mqtt.publish(TOPIC, payload);
-  Serial.printf("%s %s\n", sent ? "[sent]" : "[not sent]", payload);
+  enqueuePending(currentSeq, payload);
+  if (!mqtt.connected()) {
+    Serial.printf("[buffered] seq=%lu pending=%d %s\n",
+                  (unsigned long)currentSeq, pendingCount, payload);
+  }
 }
 
 void setup() {
   Serial.begin(115200);
   delay(500);
   Serial.printf("\n--- VSM sensor node %s ---\n", NODE_ID);
+
+  for (int i = 0; i < PENDING_QUEUE_SIZE; i++) pendingQueue[i].active = false;
 
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(100000);  // MLX90614 (SMBus) max 100 kHz
@@ -498,6 +611,7 @@ void setup() {
 
   setupWifi();
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  mqtt.setCallback(onMqttMessage);
   mqtt.setBufferSize(512);
   mqtt.setSocketTimeout(3);  // keep reconnect attempts short so sampling resumes quickly
 
@@ -516,4 +630,5 @@ void loop() {
   maintainMqtt();
   mqtt.loop();
   publishReading();
+  processPendingPublishes();
 }

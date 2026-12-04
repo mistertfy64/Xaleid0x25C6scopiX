@@ -1,5 +1,6 @@
 """Vital Sign Monitor gateway."""
 import argparse
+from collections import deque
 from contextlib import closing
 import json
 import math
@@ -98,6 +99,8 @@ def defer_queued(session_id, attempts):
 
 MQTT_DEFAULT_PORT = 1883
 MQTT_DEFAULT_TOPIC = "vsm/sensor/+"
+MQTT_ACK_TOPIC_PREFIX = "vsm/ack"
+MQTT_DEDUP_WINDOW = 256
 SENSOR_READING_FIELDS = (
     "node_id",
     "seq",
@@ -493,18 +496,47 @@ def run_sessions(read, n, loop=False):
             return
 
 class MqttSessionCollector:
-    def __init__(self, n, loop=False, topic=MQTT_DEFAULT_TOPIC):
+    def __init__(self, n, loop=False, topic=MQTT_DEFAULT_TOPIC, ack_prefix=MQTT_ACK_TOPIC_PREFIX):
         if n < 1:
             raise ValueError("n must be at least 1")
         self.n = n
         self.loop = loop
         self.topic = topic
+        self.ack_prefix = ack_prefix.rstrip("/")
         self.buffer = []
+        self._seen_order = {}
+        self._seen_sets = {}
+
+    def _is_duplicate(self, node_id, seq):
+        seen_set = self._seen_sets.setdefault(node_id, set())
+        if seq in seen_set:
+            return True
+        order = self._seen_order.setdefault(node_id, deque())
+        order.append(seq)
+        seen_set.add(seq)
+        while len(order) > MQTT_DEDUP_WINDOW:
+            evicted = order.popleft()
+            seen_set.discard(evicted)
+        return False
+
+    def _publish_ack(self, client, node_id, seq):
+        publish_fn = getattr(client, "publish", None)
+        if not callable(publish_fn):
+            return
+        ack_topic = f"{self.ack_prefix}/{node_id}"
+        ack_payload = json.dumps({"node_id": node_id, "seq": seq})
+        try:
+            publish_fn(ack_topic, ack_payload, qos=1)
+        except TypeError:
+            publish_fn(ack_topic, ack_payload)
 
     def on_connect(self, client, userdata, flags, reason_code, properties):
         if reason_code == 0:
             print(f"Connected to MQTT broker; subscribing to {self.topic}")
-            client.subscribe(self.topic)
+            try:
+                client.subscribe(self.topic, qos=1)
+            except TypeError:
+                client.subscribe(self.topic)
         else:
             print(f"Failed to connect to MQTT broker, return code {reason_code}")
 
@@ -521,10 +553,18 @@ class MqttSessionCollector:
             print(f"Ignoring invalid sensor reading on {msg.topic} ({error}): {payload}")
             return
 
+        node_id = reading["node_id"]
+        seq = reading["seq"]
+        if self._is_duplicate(node_id, seq):
+            print(f"Duplicate reading from {node_id} seq={seq}; re-sending ACK")
+            self._publish_ack(client, node_id, seq)
+            return
+
         enrich_reading(reading)
         maybe_alert_discord(reading)
         self.buffer.append(reading)
         print("reading:", reading)
+        self._publish_ack(client, node_id, seq)
 
         if len(self.buffer) >= self.n:
             batch = list(self.buffer)
