@@ -65,3 +65,27 @@ docker run -d --name vsm-cloud --restart unless-stopped \
 
 The localhost-only port mapping keeps the API behind the HTTPS proxy. Create
 users with `docker exec -it vsm-cloud python main.py add-user <username> <password>`.
+
+## Docker Compose
+
+To run both the Cloud API (`127.0.0.1:8000`) and the static Dashboard
+(`127.0.0.1:8080`) together from the `cloud/` directory:
+
+```sh
+cd cloud
+cp .env.example .env
+docker compose up -d --build
+```
+
+Create a user inside the running API container:
+
+```sh
+docker compose exec api python main.py add-user <username> <password>
+```
+
+For quick local HTTP testing without TLS/CORS setup, set `VSM_ENV=testing` in
+`cloud/.env` and restart with `docker compose up -d`. To stop the stack:
+
+```sh
+docker compose down
+```
