@@ -268,7 +268,36 @@ def post_measurements(r: MeasureReq):
         duplicate = cursor.rowcount == 0
     if duplicate:
         return {"success": True, "duplicate": True}
-    return {"success": True}
+
+    raw_items = r.measurements if isinstance(r.measurements, list) else [r.measurements]
+    batch_readings = [item for item in raw_items if isinstance(item, dict)]
+    if not batch_readings:
+        return {"success": True}
+
+    analysis = analyze_vital_signs(batch_readings)
+    ai_source = "rule-based"
+    if _get_google_api_key():
+        ai_text = summarize_with_gemini(analysis)
+        if ai_text:
+            analysis["summary"] = ai_text
+            ai_source = "gemini"
+
+    action = (
+        "alert" if analysis["risk_level"] == "high"
+        else "monitor" if analysis["risk_level"] == "moderate"
+        else "normal"
+    )
+    return {
+        "success": True,
+        "ai_decision": {
+            "source": ai_source,
+            "action": action,
+            "risk_level": analysis["risk_level"],
+            "risk_score": analysis["risk_score"],
+            "risk_label": analysis["risk_label"],
+            "summary": analysis["summary"],
+        },
+    }
 
 
 @app.get("/measurements")

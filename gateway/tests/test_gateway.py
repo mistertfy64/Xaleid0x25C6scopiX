@@ -539,3 +539,49 @@ def test_mqtt_collector_publishes_ack_and_deduplicates_retries(monkeypatch):
     assert len(enqueued) == 1
     assert [r["node_id"] for r in enqueued[0]] == ["node-1", "node-2"]
     assert published[2] == ("vsm/ack/node-2", {"node_id": "node-2", "seq": 5}, 1)
+
+
+def test_flush_queue_triggers_closed_loop_ai_discord_alert(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_module, "SPOOL_DIR", tmp_path)
+    monkeypatch.setattr(gateway_module, "QUEUE_DB", tmp_path / "queue.sqlite3")
+    gateway_module._discord_last_alert_at.clear()
+    gateway_module.init_queue()
+
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/123/ai")
+    gateway_module.enqueue([{"node_id": "node-1", "hr": 130, "spo2": 89, "body_temp": 38.9}])
+
+    monkeypatch.setattr(
+        gateway_module,
+        "upload",
+        lambda readings, session_id=None: {
+            "success": True,
+            "ai_decision": {
+                "source": "gemini",
+                "action": "alert",
+                "risk_level": "high",
+                "risk_score": 8,
+                "risk_label": "ความเสี่ยงสูง",
+                "summary": "Gemini AI detected high risk",
+            },
+        },
+    )
+
+    posted = []
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(
+        gateway_module.requests,
+        "post",
+        lambda url, json=None, timeout=None, verify=None: posted.append((url, json)) or FakeResp(),
+    )
+
+    gateway_module.flush_queue(wait_for_retry=False)
+    assert gateway_module.oldest_queued() is None
+    assert len(posted) == 1
+    assert posted[0][0] == "https://discord.com/api/webhooks/123/ai"
+    embed = posted[0][1]["embeds"][0]
+    assert "AI ALERT" in embed["title"]
+    assert "Gemini AI detected high risk" in embed["description"]

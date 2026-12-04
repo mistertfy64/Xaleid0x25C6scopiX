@@ -402,6 +402,58 @@ def maybe_alert_discord(reading, webhook_url=None):
     return True
 
 
+def maybe_alert_discord_ai(ai_decision, readings=None, webhook_url=None):
+    if not isinstance(ai_decision, dict):
+        return False
+    action = ai_decision.get("action")
+    if action not in ("alert", "monitor"):
+        return False
+
+    url = (webhook_url if webhook_url is not None else os.environ.get("DISCORD_WEBHOOK_URL", "")).strip()
+    if not url:
+        return False
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+
+    latest = readings[-1] if isinstance(readings, list) and readings else {}
+    node_id = str(latest.get("node_id") or "all")
+    key = (node_id, f"ai:{action}")
+    now = time.monotonic()
+    cooldown = _discord_alert_cooldown()
+    last_sent = _discord_last_alert_at.get(key)
+    if last_sent is not None and now - last_sent < cooldown:
+        return False
+
+    is_alert = action == "alert"
+    source = ai_decision.get("source", "rule-based")
+    embed = {
+        "title": f"AI {'ALERT' if is_alert else 'MONITOR'} Decision ({node_id})",
+        "description": str(ai_decision.get("summary") or "AI detected unusual vital-sign patterns."),
+        "color": 0xD93838 if is_alert else 0xE09B26,
+        "fields": [
+            {"name": "Risk Level", "value": str(ai_decision.get("risk_label") or ai_decision.get("risk_level") or "—"), "inline": True},
+            {"name": "Risk Score", "value": str(ai_decision.get("risk_score", "—")), "inline": True},
+            {"name": "AI Source", "value": str(source), "inline": True},
+        ],
+        "footer": {"text": "Vital Sign Monitor Closed-Loop AI · Non-clinical monitoring alert"},
+    }
+    try:
+        response = requests.post(
+            url,
+            json={"embeds": [embed]},
+            timeout=5,
+            verify=True,
+        )
+        response.raise_for_status()
+    except requests.exceptions.RequestException as error:
+        print(f"Discord AI webhook alert failed: {error}")
+        return False
+
+    _discord_last_alert_at[key] = now
+    return True
+
+
 def collect_session(read, n):
     readings = []
     for _ in range(n):
@@ -458,6 +510,10 @@ def upload(readings, session_id=None):
         json=body,
     )
     response.raise_for_status()
+    try:
+        return response.json()
+    except ValueError:
+        return {"success": True}
 
 
 def flush_queue(wait_for_retry=True):
@@ -468,8 +524,9 @@ def flush_queue(wait_for_retry=True):
             if not wait_for_retry:
                 return
             time.sleep(delay)
+        readings = json.loads(payload)
         try:
-            upload(json.loads(payload), session_id=session_id)
+            result = upload(readings, session_id=session_id)
         except requests.exceptions.RequestException as error:
             status = getattr(getattr(error, "response", None), "status_code", None)
             if status is not None and 400 <= status < 500 and status != 429:
@@ -486,6 +543,8 @@ def flush_queue(wait_for_retry=True):
         else:
             remove_queued(row_id)
             print(f"uploaded queued session {row_id}")
+            if isinstance(result, dict) and isinstance(result.get("ai_decision"), dict):
+                maybe_alert_discord_ai(result["ai_decision"], readings=readings)
 
 
 def run_sessions(read, n, loop=False):

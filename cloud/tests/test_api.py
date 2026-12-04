@@ -138,7 +138,8 @@ def test_duplicate_session_id_is_deduplicated(api):
         },
     )
     assert first.status_code == 200
-    assert first.json() == {"success": True}
+    assert first.json()["success"] is True
+    assert first.json()["ai_decision"]["action"] == "normal"
 
     second_creds = login(client).json()
     second = client.post(
@@ -422,3 +423,32 @@ def test_env_testing_relaxes_cors_and_exposes_testing_config(tmp_path, monkeypat
             assert preflight.headers.get("access-control-allow-origin") == "*"
     finally:
         sys.modules.pop(module_name, None)
+
+
+def test_post_measurements_returns_closed_loop_ai_decision(api, monkeypatch):
+    backend, client = api
+    create_user(backend)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setattr(
+        backend,
+        "summarize_with_gemini",
+        lambda analysis, node_id=None: "Gemini AI: ตรวจพบชีพจรสูงและ SpO2 ต่ำ แนะนำให้แจ้งเตือนทันที",
+    )
+
+    gw = login(client, kind="gateway").json()
+    resp = client.post(
+        "/measurements",
+        json={
+            "userID": gw["userID"],
+            "token": gw["token"],
+            "measurements": [
+                {"node_id": "node-1", "hr": 132, "spo2": 89, "body_temp": 38.9, "t": 100},
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    decision = resp.json()["ai_decision"]
+    assert decision["source"] == "gemini"
+    assert decision["action"] == "alert"
+    assert decision["risk_level"] == "high"
+    assert "Gemini AI" in decision["summary"]
