@@ -407,3 +407,93 @@ def test_proximity_servo_opens_at_10cm_holds_3s_and_returns_to_0():
     # After settle_seconds (0.4 s), servo detaches to avoid jitter
     assert controller.step(40.0, now=7.9) == 0.0
     assert detached == [True]
+
+
+def test_evaluate_reading_alerts_levels():
+    assert gateway_module.evaluate_reading_alerts(
+        {"hr": 72, "spo2": 98, "body_temp": 36.6, "machine_temp": 32.0}
+    ) == (None, [])
+
+    severity, alerts = gateway_module.evaluate_reading_alerts(
+        {"hr": 105, "spo2": 94, "body_temp": 36.8, "machine_temp": 35.0}
+    )
+    assert severity == "warn"
+    assert len(alerts) == 2
+
+    severity, alerts = gateway_module.evaluate_reading_alerts(
+        {"hr": 128, "spo2": 88, "body_temp": 38.8, "machine_temp": 58.0}
+    )
+    assert severity == "alert"
+    assert len(alerts) == 4
+
+
+def test_maybe_alert_discord_sends_respects_cooldown_and_handles_errors(monkeypatch):
+    gateway_module._discord_last_alert_at.clear()
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/123/abc")
+    monkeypatch.setenv("DISCORD_ALERT_COOLDOWN_SECONDS", "60")
+
+    now = [1000.0]
+    monkeypatch.setattr(gateway_module.time, "monotonic", lambda: now[0])
+
+    posted = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+    def fake_post(url, json=None, timeout=None, verify=None):
+        posted.append((url, json, timeout, verify))
+        return FakeResponse()
+
+    monkeypatch.setattr(gateway_module.requests, "post", fake_post)
+
+    # Normal reading -> no alert
+    assert gateway_module.maybe_alert_discord(
+        {"node_id": "node-1", "hr": 72, "spo2": 98, "body_temp": 36.6, "machine_temp": 30.0}
+    ) is False
+    assert posted == []
+
+    # Warning reading -> sends embed
+    warn_reading = {"node_id": "node-1", "hr": 106, "spo2": 94, "body_temp": 36.7, "machine_temp": 31.0}
+    assert gateway_module.maybe_alert_discord(warn_reading) is True
+    assert len(posted) == 1
+    assert posted[0][0] == "https://discord.com/api/webhooks/123/abc"
+    assert posted[0][3] is True
+    embed = posted[0][1]["embeds"][0]
+    assert "WARNING" in embed["title"]
+    assert "node-1" in embed["title"]
+
+    # Repeated warning within cooldown -> suppressed
+    now[0] = 1020.0
+    assert gateway_module.maybe_alert_discord(warn_reading) is False
+    assert len(posted) == 1
+
+    # Escalation to critical -> sends immediately despite warning cooldown
+    crit_reading = {"node_id": "node-1", "hr": 130, "spo2": 88, "body_temp": 39.0, "machine_temp": 31.0}
+    assert gateway_module.maybe_alert_discord(crit_reading) is True
+    assert len(posted) == 2
+    assert "CRITICAL" in posted[1][1]["embeds"][0]["title"]
+
+    # After cooldown expires -> warning can send again
+    now[0] = 1065.0
+    assert gateway_module.maybe_alert_discord(warn_reading) is True
+    assert len(posted) == 3
+
+    # Network failure does not raise
+    def failing_post(*args, **kwargs):
+        raise gateway_module.requests.exceptions.ConnectionError("discord down")
+
+    monkeypatch.setattr(gateway_module.requests, "post", failing_post)
+    now[0] = 1200.0
+    assert gateway_module.maybe_alert_discord(crit_reading) is False
+
+
+def test_maybe_alert_discord_disabled_when_env_missing_or_http(monkeypatch):
+    gateway_module._discord_last_alert_at.clear()
+    crit_reading = {"node_id": "node-1", "hr": 130, "spo2": 88, "body_temp": 39.0, "machine_temp": 31.0}
+
+    monkeypatch.delenv("DISCORD_WEBHOOK_URL", raising=False)
+    assert gateway_module.maybe_alert_discord(crit_reading) is False
+
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "http://discord.com/api/webhooks/123/abc")
+    assert gateway_module.maybe_alert_discord(crit_reading) is False

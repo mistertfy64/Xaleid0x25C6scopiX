@@ -33,6 +33,8 @@ _lm35_channel = None
 _lm35_unavailable = False
 _dht11_reader = None
 _proximity_servo = None
+DISCORD_ALERT_DEFAULT_COOLDOWN = 60
+_discord_last_alert_at = {}
 
 
 def queue_connection():
@@ -287,10 +289,121 @@ def close_pi_hardware():
         _dht11_reader = None
 
 
+def _discord_alert_cooldown():
+    raw = os.environ.get("DISCORD_ALERT_COOLDOWN_SECONDS", "").strip()
+    if not raw:
+        return DISCORD_ALERT_DEFAULT_COOLDOWN
+    try:
+        value = float(raw)
+    except ValueError:
+        return DISCORD_ALERT_DEFAULT_COOLDOWN
+    return max(0.0, value)
+
+
+def evaluate_reading_alerts(reading):
+    alerts = []
+    severity = None
+
+    def record(level, message):
+        nonlocal severity
+        alerts.append(message)
+        if level == "alert" or severity is None:
+            severity = level
+
+    hr = reading.get("hr")
+    if isinstance(hr, (int, float)) and not isinstance(hr, bool) and math.isfinite(hr):
+        if hr < 50 or hr > 115:
+            record("alert", f"Heart rate critical: {hr:.0f} bpm")
+        elif hr < 60 or hr > 100:
+            record("warn", f"Heart rate warning: {hr:.0f} bpm")
+
+    spo2 = reading.get("spo2")
+    if isinstance(spo2, (int, float)) and not isinstance(spo2, bool) and math.isfinite(spo2):
+        if spo2 < 90:
+            record("alert", f"SpO2 critical: {spo2:.0f}%")
+        elif spo2 < 95:
+            record("warn", f"SpO2 warning: {spo2:.0f}%")
+
+    body_temp = reading.get("body_temp")
+    if isinstance(body_temp, (int, float)) and not isinstance(body_temp, bool) and math.isfinite(body_temp):
+        if body_temp < 35.0 or body_temp >= 38.5:
+            record("alert", f"Body temp critical: {body_temp:.1f} C")
+        elif body_temp < 36.0 or body_temp > 37.5:
+            record("warn", f"Body temp warning: {body_temp:.1f} C")
+
+    machine_temp = reading.get("machine_temp")
+    if isinstance(machine_temp, (int, float)) and not isinstance(machine_temp, bool) and math.isfinite(machine_temp):
+        if machine_temp > 55.0:
+            record("alert", f"Machine temp critical: {machine_temp:.1f} C")
+        elif machine_temp > 45.0:
+            record("warn", f"Machine temp warning: {machine_temp:.1f} C")
+
+    return severity, alerts
+
+
+def _fmt_metric(value, unit, digits=0):
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return "—"
+    formatted = f"{value:.{digits}f}"
+    return f"{formatted}%" if unit == "%" else f"{formatted} {unit}"
+
+
+def maybe_alert_discord(reading, webhook_url=None):
+    url = (webhook_url if webhook_url is not None else os.environ.get("DISCORD_WEBHOOK_URL", "")).strip()
+    if not url:
+        return False
+
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        print("Discord webhook ignored: DISCORD_WEBHOOK_URL must be an HTTPS URL")
+        return False
+
+    severity, alerts = evaluate_reading_alerts(reading)
+    if not severity:
+        return False
+
+    node_id = str(reading.get("node_id") or "unknown")
+    key = (node_id, severity)
+    now = time.monotonic()
+    cooldown = _discord_alert_cooldown()
+    last_sent = _discord_last_alert_at.get(key)
+    if last_sent is not None and now - last_sent < cooldown:
+        return False
+
+    is_critical = severity == "alert"
+    embed = {
+        "title": f"{'CRITICAL' if is_critical else 'WARNING'} Vital Sign Alert ({node_id})",
+        "description": "\n".join(f"- {item}" for item in alerts),
+        "color": 0xD93838 if is_critical else 0xE09B26,
+        "fields": [
+            {"name": "Heart Rate", "value": _fmt_metric(reading.get("hr"), "bpm", 0), "inline": True},
+            {"name": "SpO2", "value": _fmt_metric(reading.get("spo2"), "%", 0), "inline": True},
+            {"name": "Body Temp", "value": _fmt_metric(reading.get("body_temp"), "C", 1), "inline": True},
+            {"name": "Machine Temp", "value": _fmt_metric(reading.get("machine_temp"), "C", 1), "inline": True},
+        ],
+        "footer": {"text": "Vital Sign Monitor Gateway · Non-clinical monitoring alert"},
+    }
+    try:
+        response = requests.post(
+            url,
+            json={"embeds": [embed]},
+            timeout=5,
+            verify=True,
+        )
+        response.raise_for_status()
+    except requests.exceptions.RequestException as error:
+        print(f"Discord webhook alert failed: {error}")
+        return False
+
+    _discord_last_alert_at[key] = now
+    return True
+
+
 def collect_session(read, n):
     readings = []
     for _ in range(n):
         reading = enrich_reading(read())
+        maybe_alert_discord(reading)
         readings.append(reading)
         print("reading:", reading)
         time.sleep(1)
@@ -409,6 +522,7 @@ class MqttSessionCollector:
             return
 
         enrich_reading(reading)
+        maybe_alert_discord(reading)
         self.buffer.append(reading)
         print("reading:", reading)
 

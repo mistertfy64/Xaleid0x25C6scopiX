@@ -94,6 +94,15 @@ averages five voltage samples and converts at 10 mV/°C. If the ADS1115 or its
 CircuitPython libraries are unavailable, `machine_temp` falls back to `dht_temp`
 (or `None` if DHT11 is also unavailable).
 
+## Discord Webhook Alerts
+
+Set `DISCORD_WEBHOOK_URL` (must be an `https://` URL) in `gateway/.env` (or
+`/etc/vsm/gateway.env`) to send automatic Discord embed alerts whenever a
+sensor reading crosses warning or critical thresholds for heart rate, SpO₂,
+body temperature, or machine temperature. Alerts are rate-limited per node and
+severity using `DISCORD_ALERT_COOLDOWN_SECONDS` (default `60` seconds), and
+network failures are logged without interrupting MQTT collection or upload.
+
 ## systemd on Raspberry Pi OS
 
 From the repository root, install the files under `/opt/vsm`, create a service
