@@ -2,7 +2,6 @@ const siteHeader = document.querySelector("#site-header");
 const secureLabel = document.querySelector(".secure-label");
 const loginView = document.querySelector("#login-view");
 const dashboardView = document.querySelector("#dashboard-view");
-const dashboardActions = document.querySelector(".dashboard-actions");
 const demoNotice = document.querySelector("#demo-notice");
 const loginForm = document.querySelector("#login-form");
 const loginButton = document.querySelector("#login-button");
@@ -23,6 +22,20 @@ const liveStatusText = document.querySelector("#live-status-text");
 const fingerStatus = document.querySelector("#finger-status");
 const fingerStatusText = document.querySelector("#finger-status-text");
 const alertBanner = document.querySelector("#alert-banner");
+const todayDateEl = document.querySelector("#today-date");
+
+const profileAvatar = document.querySelector("#profile-avatar");
+const profileNameEl = document.querySelector("#profile-name");
+const profileMetaEl = document.querySelector("#profile-meta");
+const profileHeightEl = document.querySelector("#profile-height");
+const profileWeightEl = document.querySelector("#profile-weight");
+const profileNotePreview = document.querySelector("#profile-note-preview");
+const addInfoCard = document.querySelector("#add-info-card");
+const profileModal = document.querySelector("#profile-modal");
+const profileForm = document.querySelector("#profile-form");
+const profileModalClose = document.querySelector("#profile-modal-close");
+const profileCancel = document.querySelector("#profile-cancel");
+
 const aiAnalyzeButton = document.querySelector("#ai-analyze-button");
 const aiRiskBadge = document.querySelector("#ai-risk-badge");
 const aiSourceBadge = document.querySelector("#ai-source-badge");
@@ -32,8 +45,20 @@ const aiHeadline = document.querySelector("#ai-headline");
 const aiSummary = document.querySelector("#ai-summary");
 const aiFindings = document.querySelector("#ai-findings");
 const aiDisclaimer = document.querySelector("#ai-disclaimer");
+const aiChatLog = document.querySelector("#ai-chat-log");
+const aiChatForm = document.querySelector("#ai-chat-form");
+const aiChatInput = document.querySelector("#ai-chat-input");
+const aiChatSend = document.querySelector("#ai-chat-send");
+const aiChatClear = document.querySelector("#ai-chat-clear");
+const aiPromptChips = [...document.querySelectorAll(".ai-prompt-chip")];
+
+const trendHeading = document.querySelector("#trend-heading");
 const trendMetric = document.querySelector("#trend-metric");
 const trendRange = document.querySelector("#trend-range");
+const rangeButtons = [...document.querySelectorAll(".range-btn")];
+const trendAverage = document.querySelector("#trend-average");
+const trendAverageUnit = document.querySelector("#trend-average-unit");
+const trendLegendLabel = document.querySelector("#trend-legend-label");
 const trendChart = document.querySelector("#trend-chart");
 const chartWrap = document.querySelector(".chart-wrap");
 const chartGrid = document.querySelector("#chart-grid");
@@ -43,30 +68,140 @@ const trendPoints = document.querySelector("#trend-points");
 const trendEmpty = document.querySelector("#trend-empty");
 const trendSummary = document.querySelector("#trend-summary");
 const trendCount = document.querySelector("#trend-count");
+const trendMin = document.querySelector("#trend-min");
+const trendMax = document.querySelector("#trend-max");
 const trendLatest = document.querySelector("#trend-latest");
 const trendLatestTime = document.querySelector("#trend-latest-time");
-const trendStats = document.querySelector("#trend-stats");
 const trendTooltip = document.querySelector("#trend-tooltip");
 const trendTooltipDate = document.querySelector("#trend-tooltip-date");
 const trendTooltipValue = document.querySelector("#trend-tooltip-value");
 const trendChartTitle = document.querySelector("#trend-chart-title");
 const trendChartDescription = document.querySelector("#trend-chart-description");
-const trendMetrics = {
-  hr: { label: "ชีพจร", unit: "bpm", digits: 0, normalMin: 60, normalMax: 100 },
-  spo2: { label: "SpO₂", unit: "%", digits: 0, normalMin: 95, normalMax: 100 },
-  body_temp: { label: "อุณหภูมิร่างกาย", unit: "°C", digits: 1, normalMin: 36.0, normalMax: 37.5 },
-  machine_temp: { label: "อุณหภูมิเครื่อง", unit: "°C", digits: 1, normalMin: 15.0, normalMax: 45.0 },
+
+const PROFILE_STORAGE_KEY = "vsm_health_profile_v1";
+const DEFAULT_PROFILE = {
+  name: "Alex Johnson",
+  age: "28",
+  gender: "ชาย",
+  blood: "A+",
+  height: "178",
+  weight: "72",
+  notes: "",
 };
+
+const trendMetrics = {
+  hr: { label: "ชีพจร", title: "ภาพรวมชีพจร", unit: "bpm", digits: 0, normalMin: 60, normalMax: 100 },
+  spo2: { label: "SpO₂", title: "ภาพรวมออกซิเจนในเลือด", unit: "%", digits: 0, normalMin: 95, normalMax: 100 },
+  body_temp: { label: "อุณหภูมิร่างกาย", title: "ภาพรวมอุณหภูมิร่างกาย", unit: "°C", digits: 1, normalMin: 36.0, normalMax: 37.5 },
+  machine_temp: { label: "อุณหภูมิเครื่อง", title: "ภาพรวมอุณหภูมิเครื่อง", unit: "°C", digits: 1, normalMin: 15.0, normalMax: 45.0 },
+};
+
 const metricCardConfig = [
   { key: "hr", cardId: "#card-hr", badgeId: "#badge-hr", valueId: "#heart-rate", unit: "bpm", digits: 0 },
   { key: "spo2", cardId: "#card-spo2", badgeId: "#badge-spo2", valueId: "#spo2", unit: "%", digits: 0 },
   { key: "body_temp", cardId: "#card-body-temp", badgeId: "#badge-body-temp", valueId: "#body-temp", unit: "°C", digits: 1 },
   { key: "machine_temp", cardId: "#card-machine-temp", badgeId: "#badge-machine-temp", valueId: "#machine-temp", unit: "°C", digits: 1 },
 ];
+
 let viewerSession = null;
 let refreshTimer = null;
+let isRefreshing = false;
 let allReadings = [];
 let currentReadings = [];
+let aiChatHistory = [];
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timerId = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timerId);
+  }
+}
+
+function updateTodayDate() {
+  if (!todayDateEl) return;
+  todayDateEl.textContent = new Intl.DateTimeFormat("th-TH", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(new Date());
+}
+
+function loadProfile() {
+  try {
+    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_PROFILE };
+    return { ...DEFAULT_PROFILE, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_PROFILE };
+  }
+}
+
+function initialsOf(name) {
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "VS";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function renderProfile(profile = loadProfile()) {
+  profileAvatar.textContent = initialsOf(profile.name);
+  profileNameEl.textContent = profile.name || DEFAULT_PROFILE.name;
+  const metaParts = [];
+  if (profile.age) metaParts.push(`${profile.age} ปี`);
+  if (profile.gender) metaParts.push(profile.gender);
+  if (profile.blood) metaParts.push(`กรุ๊ปเลือด ${profile.blood}`);
+  profileMetaEl.textContent = metaParts.join(" · ") || "แตะเพื่อเพิ่มข้อมูลสุขภาพ";
+  profileHeightEl.textContent = profile.height || "—";
+  profileWeightEl.textContent = profile.weight || "—";
+  profileNotePreview.textContent = profile.notes?.trim()
+    ? profile.notes.trim()
+    : "เก็บบันทึกสุขภาพและข้อมูลส่วนตัวของคุณไว้ในที่เดียว";
+}
+
+function openProfileModal() {
+  const profile = loadProfile();
+  document.querySelector("#input-profile-name").value = profile.name || "";
+  document.querySelector("#input-profile-age").value = profile.age || "";
+  document.querySelector("#input-profile-gender").value = profile.gender || "";
+  document.querySelector("#input-profile-blood").value = profile.blood || "";
+  document.querySelector("#input-profile-height").value = profile.height || "";
+  document.querySelector("#input-profile-weight").value = profile.weight || "";
+  document.querySelector("#input-profile-notes").value = profile.notes || "";
+  profileModal.classList.remove("hidden");
+}
+
+function closeProfileModal() {
+  profileModal.classList.add("hidden");
+}
+
+addInfoCard.addEventListener("click", openProfileModal);
+profileModalClose.addEventListener("click", closeProfileModal);
+profileCancel.addEventListener("click", closeProfileModal);
+profileModal.addEventListener("click", (event) => {
+  if (event.target === profileModal) closeProfileModal();
+});
+profileForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const updated = {
+    name: document.querySelector("#input-profile-name").value.trim() || DEFAULT_PROFILE.name,
+    age: document.querySelector("#input-profile-age").value.trim(),
+    gender: document.querySelector("#input-profile-gender").value.trim(),
+    blood: document.querySelector("#input-profile-blood").value.trim(),
+    height: document.querySelector("#input-profile-height").value.trim(),
+    weight: document.querySelector("#input-profile-weight").value.trim(),
+    notes: document.querySelector("#input-profile-notes").value.trim(),
+  };
+  try {
+    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(updated));
+  } catch {
+    // ignore storage quota errors
+  }
+  renderProfile(updated);
+  closeProfileModal();
+});
 
 function setMessage(element, message, success = false) {
   element.textContent = message;
@@ -95,11 +230,12 @@ loginForm.addEventListener("submit", async (event) => {
   loginButton.disabled = true;
   try {
     const apiUrl = getApiUrl();
+    const enteredUsername = document.querySelector("#username").value.trim();
     const response = await fetch(`${apiUrl}/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        username: document.querySelector("#username").value,
+        username: enteredUsername,
         password: document.querySelector("#password").value,
         client: "viewer",
       }),
@@ -113,7 +249,12 @@ loginForm.addEventListener("submit", async (event) => {
     }
     viewerSession = { apiUrl, token: result.token, userID: result.userID };
     document.querySelector("#password").value = "";
-    document.querySelector("#identity").textContent = `บัญชีผู้ดูแล · ผู้ใช้ ${result.userID}`;
+    document.querySelector("#identity").textContent = `ยินดีต้อนรับกลับมา · บัญชีผู้ดูแล (ID ${result.userID})`;
+    if (!localStorage.getItem(PROFILE_STORAGE_KEY) && enteredUsername) {
+      renderProfile({ ...DEFAULT_PROFILE, name: enteredUsername });
+    } else {
+      renderProfile();
+    }
     loginView.classList.add("hidden");
     siteHeader.classList.remove("hidden");
     dashboardView.classList.remove("hidden");
@@ -130,12 +271,17 @@ loginForm.addEventListener("submit", async (event) => {
   }
 });
 
-function formatValue(value, unit, digits = 0) {
+function formatNumberOnly(value, digits = 0) {
   if (value === null || value === undefined || value === "" || !Number.isFinite(Number(value))) {
     return "—";
   }
-  const formatted = Number(value).toFixed(digits);
-  return unit === "%" ? `${formatted}%` : `${formatted} ${unit}`;
+  return Number(value).toFixed(digits);
+}
+
+function formatValue(value, unit, digits = 0) {
+  const num = formatNumberOnly(value, digits);
+  if (num === "—") return "—";
+  return unit === "%" ? `${num}%` : `${num} ${unit}`;
 }
 
 function toMilliseconds(value) {
@@ -284,7 +430,7 @@ function applyNodeFilterAndRender() {
     const card = document.querySelector(config.cardId);
     const badge = document.querySelector(config.badgeId);
     document.querySelector(config.valueId).textContent = latest
-      ? formatValue(raw, config.unit, config.digits)
+      ? formatNumberOnly(raw, config.digits)
       : "—";
     setPillState(card, status.level);
     setPillState(badge, status.level);
@@ -293,6 +439,27 @@ function applyNodeFilterAndRender() {
       if (status.level === "alert") hasCritical = true;
       alerts.push(`${trendMetrics[config.key].label} (${formatValue(raw, config.unit, config.digits)} · ${status.label})`);
     }
+  }
+
+  const machineCardCaption = document.querySelector("#card-machine-temp .vital-caption");
+  if (machineCardCaption) {
+    const extraParts = ["สถานะอุปกรณ์ · เกณฑ์ปกติ ≤ 45.0 °C"];
+    if (latest) {
+      const envTemp = latest.dht_temp ?? latest.amb_temp;
+      if (envTemp !== null && envTemp !== undefined && Number.isFinite(Number(envTemp))) {
+        extraParts.push(`รอบข้าง ${formatValue(envTemp, "°C", 1)}`);
+      }
+      if (latest.dht_humidity !== null && latest.dht_humidity !== undefined && Number.isFinite(Number(latest.dht_humidity))) {
+        extraParts.push(`ความชื้น ${formatValue(latest.dht_humidity, "%", 0)}`);
+      }
+      if (latest.bus_v !== null && latest.bus_v !== undefined && Number.isFinite(Number(latest.bus_v))) {
+        const powerText = latest.power_mw !== null && latest.power_mw !== undefined && Number.isFinite(Number(latest.power_mw))
+          ? ` / ${formatValue(latest.power_mw, "mW", 0)}`
+          : "";
+        extraParts.push(`ไฟเลี้ยง ${formatValue(latest.bus_v, "V", 2)}${powerText}`);
+      }
+    }
+    machineCardCaption.textContent = extraParts.join(" · ");
   }
 
   updateSensorStrip(latest);
@@ -406,7 +573,7 @@ function computeLocalAnalysis(readings) {
       ? `คะแนนเฝ้าระวัง ${riskScore} (${riskLabel}) — พบค่าบางรายการออกนอกเกณฑ์ แนะนำให้นั่งพัก 2–3 นาทีแล้ววัดซ้ำเพื่อติดตามแนวโน้ม`
       : hasTrendWarning
         ? `คะแนนเฝ้าระวัง ${riskScore} (${riskLabel}) — ค่าล่าสุดยังอยู่ในเกณฑ์ปกติ แต่มีแนวโน้มเปลี่ยนแปลง ควรติดตามต่อเนื่อง`
-        : `คะแนนเฝ้าระวัง ${riskScore} (${riskLabel}) — สัญญาณชีพทั้งหมดอยู่ในเกณฑ์ปกติและคงที่ สามารถติดตามตามรอบปกติได้`;
+        : `คะแนนเฝ้าระวัง ${riskScore} (${riskLabel}) — สัญญาณชีพทั้งหมดอยู่ในเกณฑ์ปกติและคงที่ สูดหายใจลึกๆ และดื่มน้ำให้เพียงพอตลอดวัน`;
 
   return {
     source: "rule-based",
@@ -462,7 +629,7 @@ function renderAiAnalysis(result) {
   setPillState(aiSummaryPanel, pillLevel);
   aiRiskBadge.textContent = result.risk_level === "unknown"
     ? "รอข้อมูล"
-    : `${result.risk_label} (คะแนน ${result.risk_score})`;
+    : `${result.risk_label} (${result.risk_score})`;
 
   if (result.source === "gemini") {
     aiSourceBadge.textContent = "Gemini AI";
@@ -472,7 +639,7 @@ function renderAiAnalysis(result) {
     aiSourceBadge.textContent = `AI จำลอง · ${nowText}`;
     aiSourceBadge.classList.remove("hidden");
   } else if (result.source === "rule-based") {
-    aiSourceBadge.textContent = "วิเคราะห์อัตโนมัติ (ออฟไลน์)";
+    aiSourceBadge.textContent = "อัตโนมัติ";
     aiSourceBadge.classList.remove("hidden");
   } else {
     aiSourceBadge.classList.add("hidden");
@@ -483,11 +650,11 @@ function renderAiAnalysis(result) {
     || result.stats?.spo2?.trend === "falling"
     || result.stats?.body_temp?.trend === "rising";
   const headline = result.risk_level === "high"
-    ? "ความเสี่ยงสูง — ควรวัดซ้ำและปรึกษาแพทย์"
+    ? "พบค่าผิดปกติ ควรวัดซ้ำและปรึกษาแพทย์"
     : result.risk_level === "moderate"
-      ? "ควรเฝ้าระวัง — พบค่าสัญญาณชีพออกนอกเกณฑ์"
+      ? "ควรเฝ้าระวัง พักสักครู่แล้วลองวัดซ้ำ"
       : result.risk_level === "low"
-        ? (hasWarningTrend ? "ค่าล่าสุดปกติ — แต่พบแนวโน้มเปลี่ยนแปลง" : "สัญญาณชีพปกติและคงที่")
+        ? (hasWarningTrend ? "ค่าล่าสุดปกติ แต่มีแนวโน้มเปลี่ยนแปลง" : "สุขภาพที่ดีเริ่มต้นจากช่วงเวลาเล็กๆ")
         : "รอข้อมูลสำหรับวิเคราะห์";
   aiHeadline.textContent = headline;
   aiSummary.textContent = result.summary || "—";
@@ -531,7 +698,7 @@ async function runAiAnalysis() {
     return;
   }
   try {
-    const response = await fetch(`${viewerSession.apiUrl}/analyze`, {
+    const response = await fetchWithTimeout(`${viewerSession.apiUrl}/analyze`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -542,10 +709,15 @@ async function runAiAnalysis() {
         node_id: nodeFilter.value || "all",
         limit: 100,
       }),
-    });
+    }, 18000);
     const result = await readJson(response);
     if (response.status === 401) {
       signOut("เซสชันผู้ดูแลหมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง");
+      return;
+    }
+    if (response.status === 429) {
+      setMessage(dashboardMessage, "เรียกใช้ AI ถี่เกินไป กรุณารอสักครู่แล้วลองใหม่");
+      renderAiAnalysis(computeLocalAnalysis(currentReadings));
       return;
     }
     if (!response.ok || !result.success) {
@@ -560,7 +732,134 @@ async function runAiAnalysis() {
   }
 }
 
+function appendChatBubble(role, text, sourceLabel = "") {
+  aiChatLog.classList.remove("hidden");
+  aiChatClear.classList.remove("hidden");
+  const bubble = document.createElement("div");
+  bubble.className = `ai-chat-bubble ${role === "user" ? "is-user" : "is-model"}`;
+  bubble.textContent = text;
+  if (sourceLabel) {
+    const meta = document.createElement("span");
+    meta.className = "ai-chat-meta";
+    meta.textContent = sourceLabel;
+    bubble.append(meta);
+  }
+  aiChatLog.append(bubble);
+  aiChatLog.scrollTop = aiChatLog.scrollHeight;
+  return bubble;
+}
+
+function clearAiChat() {
+  aiChatHistory = [];
+  aiChatLog.replaceChildren();
+  aiChatLog.classList.add("hidden");
+  aiChatClear.classList.add("hidden");
+}
+
+function buildLocalChatAnswer(question, readings) {
+  const analysis = computeLocalAnalysis(readings);
+  if (!readings || readings.length === 0) {
+    return "ตอนนี้ยังไม่มีข้อมูลสัญญาณชีพจากเซ็นเซอร์เพียงพอ กรุณารอข้อมูลจากโหนดเซ็นเซอร์ก่อนแล้วลองถามอีกครั้งครับ";
+  }
+  const q = question.toLowerCase();
+  const latest = readings[0];
+  const parts = [];
+  if (/(hr|ชีพจร|หัวใจ|heart|bpm)/.test(q) && latest.hr !== null && latest.hr !== undefined) {
+    parts.push(`ชีพจรล่าสุดอยู่ที่ ${formatValue(latest.hr, "bpm")} (เกณฑ์ปกติ 60–100 bpm)`);
+  }
+  if (/(spo2|ออกซิเจน|oxygen)/.test(q) && latest.spo2 !== null && latest.spo2 !== undefined) {
+    parts.push(`ค่า SpO₂ ล่าสุดอยู่ที่ ${formatValue(latest.spo2, "%")} (เกณฑ์ปกติ ≥ 95%)`);
+  }
+  if (/(temp|อุณหภูมิ|ไข้|ร้อน|หนาว)/.test(q) && latest.body_temp !== null && latest.body_temp !== undefined) {
+    parts.push(`อุณหภูมิร่างกายล่าสุดอยู่ที่ ${formatValue(latest.body_temp, "°C", 1)} (เกณฑ์ปกติ 36.0–37.5 °C)`);
+  }
+  if (parts.length === 0) {
+    parts.push(analysis.summary);
+  } else {
+    parts.push(analysis.findings[0] || "");
+  }
+  parts.push("ข้อมูลนี้เป็นการดูแลสุขภาพเบื้องต้น ไม่ใช่การวินิจฉัยทางการแพทย์ครับ");
+  return parts.filter(Boolean).join(" ");
+}
+
+async function sendAiChatQuestion(rawQuestion) {
+  const question = String(rawQuestion || "").trim();
+  if (!question) return;
+
+  appendChatBubble("user", question);
+  aiChatInput.value = "";
+  aiChatInput.disabled = true;
+  aiChatSend.disabled = true;
+  const pendingBubble = appendChatBubble("model", "กำลังคิดคำตอบจากข้อมูลเซ็นเซอร์…");
+
+  try {
+    let reply = "";
+    let sourceLabel = "อัตโนมัติ";
+
+    if (!viewerSession) {
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+      reply = buildLocalChatAnswer(question, currentReadings);
+      sourceLabel = "AI จำลอง (ไม่ใช่การวินิจฉัย)";
+    } else {
+      const response = await fetchWithTimeout(`${viewerSession.apiUrl}/analyze/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${viewerSession.token}`,
+        },
+        body: JSON.stringify({
+          userID: viewerSession.userID,
+          message: question,
+          history: aiChatHistory.slice(-8),
+          node_id: nodeFilter.value || "all",
+          limit: 100,
+        }),
+      }, 20000);
+      const result = await readJson(response);
+      if (response.status === 401) {
+        pendingBubble.remove();
+        signOut("เซสชันผู้ดูแลหมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง");
+        return;
+      }
+      if (response.status === 429) {
+        reply = "ส่งคำถามถี่เกินไป กรุณารอสักครู่แล้วลองถามใหม่อีกครั้งครับ";
+        sourceLabel = "จำกัดความถี่";
+      } else if (!response.ok || !result.success) {
+        throw new Error("chat_failed");
+      } else {
+        reply = result.reply || buildLocalChatAnswer(question, currentReadings);
+        sourceLabel = result.source === "gemini" ? "Gemini AI" : "อัตโนมัติ (ออฟไลน์)";
+      }
+    }
+
+    pendingBubble.textContent = reply;
+    const meta = document.createElement("span");
+    meta.className = "ai-chat-meta";
+    meta.textContent = sourceLabel;
+    pendingBubble.append(meta);
+
+    aiChatHistory.push({ role: "user", text: question }, { role: "model", text: reply });
+    if (aiChatHistory.length > 16) {
+      aiChatHistory = aiChatHistory.slice(-16);
+    }
+    aiChatLog.scrollTop = aiChatLog.scrollHeight;
+  } catch {
+    const fallback = buildLocalChatAnswer(question, currentReadings);
+    pendingBubble.textContent = fallback;
+    const meta = document.createElement("span");
+    meta.className = "ai-chat-meta";
+    meta.textContent = "อัตโนมัติ (ออฟไลน์)";
+    pendingBubble.append(meta);
+    aiChatHistory.push({ role: "user", text: question }, { role: "model", text: fallback });
+  } finally {
+    aiChatInput.disabled = false;
+    aiChatSend.disabled = false;
+    aiChatInput.focus();
+  }
+}
+
 function renderReadings(records) {
+  updateTodayDate();
   allReadings = flattenReadings(records);
   updateNodeOptions(allReadings);
   applyNodeFilterAndRender();
@@ -604,6 +903,11 @@ function renderTrend() {
   const metricKey = trendMetrics[trendMetric.value] ? trendMetric.value : "hr";
   const metric = trendMetrics[metricKey];
   const hours = Number(trendRange.value) || 1;
+
+  trendHeading.textContent = metric.title;
+  trendLegendLabel.textContent = metric.label;
+  trendAverageUnit.textContent = `${metric.unit} เฉลี่ย`;
+
   const end = Date.now();
   const start = end - hours * 60 * 60 * 1000;
   const readings = currentReadings
@@ -627,16 +931,18 @@ function renderTrend() {
   trendEmpty.classList.toggle("hidden", readings.length > 0);
   trendSummary.classList.toggle("hidden", readings.length === 0);
   if (readings.length === 0) {
+    trendAverage.textContent = "—";
     trendCount.textContent = "";
-    trendLatest.textContent = "";
+    trendMin.textContent = "—";
+    trendMax.textContent = "—";
+    trendLatest.textContent = "—";
     trendLatestTime.textContent = "";
-    trendStats.textContent = "";
     return;
   }
 
   const width = Math.max(320, Math.round(chartWrap.clientWidth));
   const height = 250;
-  const margin = { top: 14, right: 68, bottom: 32, left: 14 };
+  const margin = { top: 14, right: 16, bottom: 32, left: 42 };
   const plotWidth = width - margin.left - margin.right;
   const plotHeight = height - margin.top - margin.bottom;
   trendChart.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -650,7 +956,7 @@ function renderTrend() {
   const minimum = Math.min(...values);
   const maximum = Math.max(...values);
   const spread = maximum - minimum || (metric.digits === 0 ? 4 : 0.4);
-  const padding = spread * 0.15;
+  const padding = spread * 0.2;
   const rawStep = (spread + padding * 2) / 4;
   const magnitude = 10 ** Math.floor(Math.log10(rawStep));
   const normalizedStep = rawStep / magnitude;
@@ -665,14 +971,6 @@ function renderTrend() {
   const xAt = (time) => margin.left
     + ((time - chartStart) / (chartEnd - chartStart)) * plotWidth;
 
-  chartGrid.append(createSvgElement("rect", {
-    x: margin.left,
-    y: margin.top,
-    width: plotWidth,
-    height: plotHeight,
-    rx: 7,
-    class: "chart-plot-background",
-  }));
   if (Number.isFinite(metric.normalMin) && Number.isFinite(metric.normalMax)) {
     const bandTopVal = Math.min(yMaximum, metric.normalMax);
     const bandBotVal = Math.max(yMinimum, metric.normalMin);
@@ -686,22 +984,9 @@ function renderTrend() {
         height: bandHeight,
         class: "chart-normal-band",
       }));
-      if (metric.normalMax < yMaximum && metric.normalMax > yMinimum) {
-        chartGrid.append(createSvgElement("line", {
-          x1: margin.left, y1: yAt(metric.normalMax),
-          x2: width - margin.right, y2: yAt(metric.normalMax),
-          class: "chart-normal-edge",
-        }));
-      }
-      if (metric.normalMin < yMaximum && metric.normalMin > yMinimum) {
-        chartGrid.append(createSvgElement("line", {
-          x1: margin.left, y1: yAt(metric.normalMin),
-          x2: width - margin.right, y2: yAt(metric.normalMin),
-          class: "chart-normal-edge",
-        }));
-      }
     }
   }
+
   for (let index = 0; index <= tickCount; index += 1) {
     const value = yMinimum + step * index;
     const y = yAt(value);
@@ -710,7 +995,7 @@ function renderTrend() {
         x1: margin.left, y1: y, x2: width - margin.right, y2: y,
       }),
       createSvgElement("text", {
-        x: width - margin.right + 10, y: y + 4, "text-anchor": "start",
+        x: margin.left - 10, y: y + 4, "text-anchor": "end",
       }, Number(value.toFixed(metric.digits)).toString()),
     );
   }
@@ -719,15 +1004,11 @@ function renderTrend() {
     hour: "2-digit",
     minute: "2-digit",
   });
-  for (const fraction of [0, 0.5, 1]) {
+  for (const fraction of [0, 0.25, 0.5, 0.75, 1]) {
     const time = chartStart + (chartEnd - chartStart) * fraction;
     const anchor = fraction === 0 ? "start" : fraction === 1 ? "end" : "middle";
     const x = margin.left + plotWidth * fraction;
     chartGrid.append(
-      createSvgElement("line", {
-        x1: x, y1: margin.top, x2: x, y2: height - margin.bottom,
-        class: "chart-vertical",
-      }),
       createSvgElement("text", {
         x, y: height - 8, "text-anchor": anchor,
       }, timeFormatter.format(new Date(time))),
@@ -753,7 +1034,7 @@ function renderTrend() {
     const point = createSvgElement("circle", {
       cx: xAt(reading.time),
       cy: yAt(reading.value),
-      r: index === readings.length - 1 ? 5 : 3.5,
+      r: index === readings.length - 1 ? 4.5 : 3,
       class: index === readings.length - 1 ? "trend-point is-latest" : "trend-point",
       tabindex: 0,
       "aria-label": `${formatTime(reading.time)} · ${
@@ -772,13 +1053,12 @@ function renderTrend() {
 
   const latest = readings[readings.length - 1];
   const average = values.reduce((sum, value) => sum + value, 0) / values.length;
-  trendCount.textContent = `${readings.length} จุด`;
+  trendAverage.textContent = formatNumberOnly(average, metric.digits);
+  trendMin.textContent = formatValue(minimum, metric.unit, metric.digits);
+  trendMax.textContent = formatValue(maximum, metric.unit, metric.digits);
   trendLatest.textContent = formatValue(latest.value, metric.unit, metric.digits);
-  trendLatestTime.textContent = timeFormatter.format(new Date(latest.time));
-  trendStats.textContent = `ต่ำสุด ${formatValue(minimum, metric.unit, metric.digits)} · เฉลี่ย ${formatValue(average, metric.unit, metric.digits)} · สูงสุด ${formatValue(maximum, metric.unit, metric.digits)}`;
-  trendSummary.setAttribute("aria-label", `${readings.length} จุดข้อมูล ค่าล่าสุด ${
-    formatValue(latest.value, metric.unit, metric.digits)
-  } เวลา ${formatTime(latest.time)}`);
+  trendLatestTime.textContent = `(${timeFormatter.format(new Date(latest.time))})`;
+  trendCount.textContent = viewerSession ? `${readings.length} จุดข้อมูล` : `ข้อมูลตัวอย่าง · ${readings.length} จุด`;
 }
 
 function exportReadingsCsv() {
@@ -787,7 +1067,10 @@ function exportReadingsCsv() {
     const text = value === null || value === undefined ? "" : String(value);
     return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
-  const header = ["timestamp", "node_id", "hr", "spo2", "body_temp", "machine_temp", "finger"];
+  const header = [
+    "timestamp", "node_id", "hr", "spo2", "body_temp", "amb_temp",
+    "machine_temp", "dht_temp", "dht_humidity", "bus_v", "current_ma", "power_mw", "finger",
+  ];
   const lines = [header.join(",")];
   for (const reading of currentReadings) {
     const ms = toMilliseconds(reading.t);
@@ -798,7 +1081,13 @@ function exportReadingsCsv() {
       reading.hr ?? "",
       reading.spo2 ?? "",
       reading.body_temp ?? "",
+      reading.amb_temp ?? "",
       reading.machine_temp ?? "",
+      reading.dht_temp ?? "",
+      reading.dht_humidity ?? "",
+      reading.bus_v ?? "",
+      reading.current_ma ?? "",
+      reading.power_mw ?? "",
       typeof reading.finger === "boolean" ? reading.finger : "",
     ].map(escapeCell).join(","));
   }
@@ -817,18 +1106,18 @@ function exportReadingsCsv() {
 
 function showDemoDashboard() {
   const node1Values = [
-    { hr: 71, spo2: 97, body_temp: 36.5, machine_temp: 30.1, finger: true },
-    { hr: 73, spo2: 98, body_temp: 36.6, machine_temp: 30.4, finger: true },
-    { hr: 72, spo2: 97, body_temp: 36.6, machine_temp: 30.7, finger: true },
-    { hr: 75, spo2: 98, body_temp: 36.7, machine_temp: 30.5, finger: true },
+    { hr: 70, spo2: 97, body_temp: 36.5, machine_temp: 30.1, finger: true },
+    { hr: 72, spo2: 98, body_temp: 36.6, machine_temp: 30.4, finger: true },
+    { hr: 71, spo2: 97, body_temp: 36.6, machine_temp: 30.7, finger: true },
+    { hr: 68, spo2: 98, body_temp: 36.5, machine_temp: 30.5, finger: true },
     { hr: 74, spo2: 99, body_temp: 36.7, machine_temp: 30.8, finger: true },
-    { hr: 72, spo2: 98, body_temp: 36.6, machine_temp: 31.0, finger: true },
-    { hr: 76, spo2: 97, body_temp: 36.8, machine_temp: 31.2, finger: true },
-    { hr: 74, spo2: 98, body_temp: 36.7, machine_temp: 31.0, finger: true },
+    { hr: 71, spo2: 98, body_temp: 36.6, machine_temp: 31.0, finger: true },
+    { hr: 72, spo2: 97, body_temp: 36.6, machine_temp: 31.2, finger: true },
+    { hr: 69, spo2: 98, body_temp: 36.5, machine_temp: 31.0, finger: true },
     { hr: 73, spo2: 97, body_temp: 36.6, machine_temp: 31.4, finger: true },
-    { hr: 75, spo2: 98, body_temp: 36.8, machine_temp: 31.6, finger: true },
-    { hr: 72, spo2: 99, body_temp: 36.7, machine_temp: 31.3, finger: true },
-    { hr: 74, spo2: 98, body_temp: 36.7, machine_temp: 31.8, finger: true },
+    { hr: 75, spo2: 98, body_temp: 36.7, machine_temp: 31.6, finger: true },
+    { hr: 71, spo2: 99, body_temp: 36.6, machine_temp: 31.3, finger: true },
+    { hr: 72, spo2: 98, body_temp: 36.6, machine_temp: 31.5, finger: true },
   ];
   const node2Values = [
     { hr: 88, spo2: 96, body_temp: 37.1, machine_temp: 33.2, finger: true },
@@ -858,12 +1147,14 @@ function showDemoDashboard() {
   logoutButton.classList.add("hidden");
   demoNotice.classList.remove("hidden");
   secureLabel.textContent = "โหมดตัวอย่าง · ไม่เชื่อมต่อ Cloud";
-  document.querySelector("#identity").textContent = "ข้อมูลจำลอง · 2 โหนด (node-1 ปกติ, node-2 เฝ้าระวัง)";
+  document.querySelector("#identity").textContent = "ยินดีต้อนรับกลับมา นี่คือภาพรวมสัญญาณชีพของคุณวันนี้ (โหมดตัวอย่าง)";
+  renderProfile();
   renderReadings([{ timestamp: now / 1000, data: readings }]);
 }
 
 async function refreshReadings() {
-  if (!viewerSession) return;
+  if (!viewerSession || isRefreshing) return;
+  isRefreshing = true;
   refreshButton.disabled = true;
   setMessage(dashboardMessage, "");
   try {
@@ -871,9 +1162,10 @@ async function refreshReadings() {
       userID: String(viewerSession.userID),
       limit: "100",
     });
-    const response = await fetch(
+    const response = await fetchWithTimeout(
       `${viewerSession.apiUrl}/measurements?${query}`,
       { headers: { Authorization: `Bearer ${viewerSession.token}` } },
+      10000,
     );
     const result = await readJson(response);
     if (response.status === 401) {
@@ -885,10 +1177,15 @@ async function refreshReadings() {
     }
     renderReadings(Array.isArray(result.measurements) ? result.measurements : []);
   } catch (error) {
-    setMessage(dashboardMessage, error instanceof TypeError
-      ? "เชื่อมต่อไม่สำเร็จ กรุณาตรวจสอบ API ใบรับรอง HTTPS และ origin ในการตั้งค่า CORS"
-      : error.message);
+    if (error && error.name === "AbortError") {
+      setMessage(dashboardMessage, "การเชื่อมต่อล่าช้าเกินกำหนด ระบบจะลองใหม่ในรอบถัดไป");
+    } else {
+      setMessage(dashboardMessage, error instanceof TypeError
+        ? "เชื่อมต่อไม่สำเร็จ กรุณาตรวจสอบ API ใบรับรอง HTTPS และ origin ในการตั้งค่า CORS"
+        : error.message);
+    }
   } finally {
+    isRefreshing = false;
     refreshButton.disabled = false;
   }
 }
@@ -911,6 +1208,7 @@ function signOut(message = "") {
     badge.textContent = "รอข้อมูล";
   }
   updateSensorStrip(null);
+  clearAiChat();
   alertBanner.classList.add("hidden");
   alertBanner.textContent = "";
   exportCsvButton.classList.add("hidden");
@@ -929,15 +1227,39 @@ function signOut(message = "") {
   setMessage(loginMessage, message);
 }
 
+for (const button of rangeButtons) {
+  button.addEventListener("click", () => {
+    const value = button.dataset.range || "1";
+    trendRange.value = value;
+    for (const candidate of rangeButtons) {
+      candidate.classList.toggle("is-active", candidate === button);
+    }
+    renderTrend();
+  });
+}
+
 refreshButton.addEventListener("click", refreshReadings);
 refreshIntervalSelect.addEventListener("change", restartRefreshTimer);
 nodeFilter.addEventListener("change", applyNodeFilterAndRender);
 exportCsvButton.addEventListener("click", exportReadingsCsv);
 aiAnalyzeButton.addEventListener("click", runAiAnalysis);
+aiChatForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  sendAiChatQuestion(aiChatInput.value);
+});
+aiChatClear.addEventListener("click", clearAiChat);
+for (const chip of aiPromptChips) {
+  chip.addEventListener("click", () => {
+    sendAiChatQuestion(chip.dataset.prompt || chip.textContent);
+  });
+}
 trendMetric.addEventListener("change", renderTrend);
 trendRange.addEventListener("change", renderTrend);
 window.addEventListener("resize", renderTrend);
 logoutButton.addEventListener("click", () => signOut());
+
+updateTodayDate();
+renderProfile();
 
 const isLocalDemo = new URLSearchParams(location.search).get("demo") === "1"
   && ["localhost", "127.0.0.1"].includes(location.hostname);

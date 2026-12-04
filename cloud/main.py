@@ -29,9 +29,14 @@ DB = os.environ.get("VSM_DB", str(Path(__file__).with_name("vsm.db")))
 TOKEN_TTL = 15 * 60  # seconds
 LOGIN_RATE_LIMIT = 5
 LOGIN_RATE_WINDOW = 60
+AI_RATE_LIMIT = 20
+AI_RATE_WINDOW = 60
 login_attempts: dict[str, deque[float]] = {}
 login_attempts_lock = threading.Lock()
 last_rate_limit_cleanup = 0.0
+ai_attempts: dict[str, deque[float]] = {}
+ai_attempts_lock = threading.Lock()
+last_ai_rate_limit_cleanup = 0.0
 
 
 def db():
@@ -131,6 +136,19 @@ class AnalyzeReq(BaseModel):
     limit: int = 100
 
 
+class ChatTurn(BaseModel):
+    role: str
+    text: str
+
+
+class ChatReq(BaseModel):
+    userID: int
+    message: str
+    history: list[ChatTurn] = []
+    node_id: Optional[str] = None
+    limit: int = 100
+
+
 def enforce_login_rate_limit(request: Request):
     global last_rate_limit_cleanup
     client_ip = request.client.host if request.client else "unknown"
@@ -152,6 +170,32 @@ def enforce_login_rate_limit(request: Request):
             raise HTTPException(
                 429,
                 "too many login attempts",
+                headers={"Retry-After": str(retry_after)},
+            )
+        timestamps.append(now)
+
+
+def enforce_ai_rate_limit(request: Request):
+    global last_ai_rate_limit_cleanup
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    with ai_attempts_lock:
+        if now - last_ai_rate_limit_cleanup >= AI_RATE_WINDOW:
+            for ip, timestamps in list(ai_attempts.items()):
+                while timestamps and now - timestamps[0] >= AI_RATE_WINDOW:
+                    timestamps.popleft()
+                if not timestamps:
+                    del ai_attempts[ip]
+            last_ai_rate_limit_cleanup = now
+
+        timestamps = ai_attempts.setdefault(client_ip, deque())
+        while timestamps and now - timestamps[0] >= AI_RATE_WINDOW:
+            timestamps.popleft()
+        if len(timestamps) >= AI_RATE_LIMIT:
+            retry_after = max(1, int(AI_RATE_WINDOW - (now - timestamps[0])))
+            raise HTTPException(
+                429,
+                "too many AI requests",
                 headers={"Retry-After": str(retry_after)},
             )
         timestamps.append(now)
@@ -412,20 +456,29 @@ def analyze_vital_signs(readings: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def summarize_with_gemini(analysis: dict[str, Any], node_id: Optional[str] = None) -> Optional[str]:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+def _get_google_api_key() -> str:
+    return (
+        os.environ.get("GOOGLE_API_KEY", "").strip()
+        or os.environ.get("GEMINI_API_KEY", "").strip()
+    )
+
+
+def _call_gemini(
+    contents: list[dict[str, Any]],
+    system_instruction: Optional[str] = None,
+    max_output_tokens: int = 320,
+) -> Optional[str]:
+    api_key = _get_google_api_key()
     if not api_key:
         return None
     model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-    prompt = (
-        "คุณคือผู้ช่วยสรุปข้อมูลสัญญาณชีพสำหรับระบบติดตามสุขภาพ (ไม่ใช่แพทย์ ห้ามวินิจฉัยโรค)\n"
-        "กรุณาสรุปภาพรวมและคำแนะนำการเฝ้าระวังเบื้องต้นเป็นภาษาไทยกระชับ 2-3 ประโยค จากข้อมูลสถิติต่อไปนี้:\n"
-        f"{json.dumps({'node_id': node_id or 'all', 'risk_score': analysis['risk_score'], 'risk_label': analysis['risk_label'], 'stats': analysis['stats'], 'findings': analysis['findings']}, ensure_ascii=False)}"
-    )
-    body = json.dumps({
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 220},
-    }).encode("utf-8")
+    payload_dict: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": {"temperature": 0.3, "maxOutputTokens": max_output_tokens},
+    }
+    if system_instruction:
+        payload_dict["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+    body = json.dumps(payload_dict).encode("utf-8")
     req = urllib.request.Request(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         data=body,
@@ -436,7 +489,7 @@ def summarize_with_gemini(analysis: dict[str, Any], node_id: Optional[str] = Non
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with urllib.request.urlopen(req, timeout=15) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         parts = payload.get("candidates", [{}])[0].get("content", {}).get("parts", [])
         text = "".join(part.get("text", "") for part in parts).strip()
@@ -445,22 +498,39 @@ def summarize_with_gemini(analysis: dict[str, Any], node_id: Optional[str] = Non
         return None
 
 
-@app.post("/analyze")
-def post_analyze(
-    r: AnalyzeReq,
-    authorization: Optional[str] = Header(None),
-):
-    token = (authorization or "").removeprefix("Bearer ").strip()
-    limit = max(1, min(r.limit, 200))
+def summarize_with_gemini(analysis: dict[str, Any], node_id: Optional[str] = None) -> Optional[str]:
+    system_prompt = (
+        "You are a supportive, strictly NON-CLINICAL personal wellness assistant for a vital-sign dashboard. "
+        "Never diagnose diseases, never prescribe treatments or medications, and always remind users to consult "
+        "a healthcare professional if readings remain unusual or they feel unwell."
+    )
+    prompt = (
+        "สรุปภาพรวมสัญญาณชีพและคำแนะนำการดูแลตัวเองเบื้องต้นแบบไม่วินิจฉัยโรค เป็นภาษาไทยกระชับ 2-3 ประโยค จากข้อมูลต่อไปนี้:\n"
+        f"{json.dumps({'node_id': node_id or 'all', 'risk_score': analysis['risk_score'], 'risk_label': analysis['risk_label'], 'stats': analysis['stats'], 'findings': analysis['findings']}, ensure_ascii=False)}"
+    )
+    return _call_gemini(
+        [{"role": "user", "parts": [{"text": prompt}]}],
+        system_instruction=system_prompt,
+        max_output_tokens=220,
+    )
+
+
+def _load_user_readings(
+    user_id: int,
+    token: str,
+    node_id: Optional[str],
+    limit: int,
+) -> list[dict[str, Any]]:
+    bounded_limit = max(1, min(limit, 200))
     with db() as connection:
         cleanup_expired_tokens(connection)
         connection.commit()
-        if not check_token(connection, token, r.userID, "viewer"):
+        if not check_token(connection, token, user_id, "viewer"):
             raise HTTPException(401, "invalid token")
         rows = connection.execute(
             "SELECT created_at, data FROM measurements WHERE user_id=? "
             "ORDER BY id DESC LIMIT ?",
-            (r.userID, limit),
+            (user_id, bounded_limit),
         ).fetchall()
 
     readings: list[dict[str, Any]] = []
@@ -470,11 +540,99 @@ def post_analyze(
         for item in items:
             if not isinstance(item, dict):
                 continue
-            if r.node_id and r.node_id != "all" and item.get("node_id") != r.node_id:
+            if node_id and node_id != "all" and item.get("node_id") != node_id:
                 continue
             enriched = dict(item)
             enriched.setdefault("t", row["created_at"])
             readings.append(enriched)
+    return readings
+
+
+def answer_health_question_with_gemini(
+    question: str,
+    analysis: dict[str, Any],
+    recent_readings: list[dict[str, Any]],
+    history: list[ChatTurn],
+    node_id: Optional[str] = None,
+) -> Optional[str]:
+    system_prompt = (
+        "You are a friendly, strictly NON-CLINICAL health & wellness assistant embedded in a Vital Sign Monitor dashboard. "
+        "Answer the user's question based ONLY on their provided sensor data and general wellness knowledge. "
+        "Respond in the same language the user writes in (Thai or English), concisely (2-4 sentences). "
+        "RULES: Never diagnose medical conditions, never prescribe medication or clinical treatment, "
+        "do not invent sensor values not present in the data, and recommend consulting a healthcare professional "
+        "if they feel unwell or see persistent abnormal values."
+    )
+    context_payload = {
+        "node_id": node_id or "all",
+        "sample_count": analysis["sample_count"],
+        "risk_score": analysis["risk_score"],
+        "risk_label": analysis["risk_label"],
+        "stats": analysis["stats"],
+        "findings": analysis["findings"],
+        "latest_readings": recent_readings[:5],
+    }
+    contents: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "parts": [
+                {
+                    "text": (
+                        "บริบทข้อมูลเซ็นเซอร์ล่าสุดของผู้ใช้ (ใช้ประกอบการตอบคำถามต่อไปนี้):\n"
+                        f"{json.dumps(context_payload, ensure_ascii=False)}"
+                    )
+                }
+            ],
+        },
+        {
+            "role": "model",
+            "parts": [{"text": "รับทราบข้อมูลเซ็นเซอร์แล้ว พร้อมตอบคำถามด้านสุขภาพแบบเบื้องต้น (ไม่ใช่การวินิจฉัยทางการแพทย์)"}],
+        },
+    ]
+    for turn in history[-8:]:
+        role = "model" if turn.role in ("model", "assistant") else "user"
+        text = turn.text.strip()
+        if text:
+            contents.append({"role": role, "parts": [{"text": text[:1000]}]})
+    contents.append({"role": "user", "parts": [{"text": question}]})
+    return _call_gemini(contents, system_instruction=system_prompt, max_output_tokens=360)
+
+
+def fallback_health_answer(question: str, analysis: dict[str, Any]) -> str:
+    if analysis["sample_count"] == 0:
+        return (
+            "ตอนนี้ยังไม่มีข้อมูลสัญญาณชีพจากเซ็นเซอร์เพียงพอที่จะตอบจากค่าจริงได้ "
+            "กรุณารอข้อมูลจากโหนดเซ็นเซอร์ก่อนแล้วลองถามอีกครั้งครับ"
+        )
+    q = question.lower()
+    stats = analysis.get("stats", {})
+    parts = []
+    if any(k in q for k in ("hr", "ชีพจร", "หัวใจ", "heart", "bpm")) and stats.get("hr"):
+        hr = stats["hr"]
+        parts.append(f"ชีพจรล่าสุดอยู่ที่ {hr['latest']:.0f} bpm (เฉลี่ย {hr['avg']:.0f}, ช่วง {hr['min']:.0f}–{hr['max']:.0f} bpm)")
+    if any(k in q for k in ("spo2", "ออกซิเจน", "oxygen")) and stats.get("spo2"):
+        sp = stats["spo2"]
+        parts.append(f"ค่า SpO₂ ล่าสุดอยู่ที่ {sp['latest']:.0f}% (เฉลี่ย {sp['avg']:.0f}%)")
+    if any(k in q for k in ("temp", "อุณหภูมิ", "ไข้", "ร้อน", "หนาว")) and stats.get("body_temp"):
+        tp = stats["body_temp"]
+        parts.append(f"อุณหภูมิร่างกายล่าสุดอยู่ที่ {tp['latest']:.1f} °C (เฉลี่ย {tp['avg']:.1f} °C)")
+    if not parts:
+        parts.append(analysis["summary"])
+    else:
+        parts.append(" · ".join(analysis["findings"][:2]))
+    parts.append("ข้อมูลนี้เป็นการเฝ้าระวังเบื้องต้นไม่ใช่การวินิจฉัยทางการแพทย์ หากรู้สึกไม่สบายควรปรึกษาแพทย์ครับ")
+    return " ".join(parts)
+
+
+@app.post("/analyze")
+def post_analyze(
+    r: AnalyzeReq,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+):
+    enforce_ai_rate_limit(request)
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    readings = _load_user_readings(r.userID, token, r.node_id, r.limit)
 
     analysis = analyze_vital_signs(readings)
     source = "rule-based"
@@ -485,6 +643,45 @@ def post_analyze(
             source = "gemini"
 
     return {"success": True, "source": source, **analysis}
+
+
+@app.post("/analyze/chat")
+def post_analyze_chat(
+    r: ChatReq,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+):
+    enforce_ai_rate_limit(request)
+    question = r.message.strip()
+    if not question:
+        raise HTTPException(400, "message must not be empty")
+    if len(question) > 1000:
+        raise HTTPException(400, "message is too long")
+
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    readings = _load_user_readings(r.userID, token, r.node_id, r.limit)
+    ordered_desc = sorted(readings, key=lambda item: _to_float(item.get("t")) or 0.0, reverse=True)
+    analysis = analyze_vital_signs(readings)
+
+    source = "rule-based"
+    reply = answer_health_question_with_gemini(
+        question=question,
+        analysis=analysis,
+        recent_readings=ordered_desc,
+        history=r.history,
+        node_id=r.node_id,
+    )
+    if reply:
+        source = "gemini"
+    else:
+        reply = fallback_health_answer(question, analysis)
+
+    return {
+        "success": True,
+        "source": source,
+        "reply": reply,
+        "disclaimer": analysis["disclaimer"],
+    }
 
 
 if __name__ == "__main__" and len(sys.argv) == 4 and sys.argv[1] == "add-user":

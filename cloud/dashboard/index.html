@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>ระบบติดตามสัญญาณชีพ</title>
+  <title>ระบบติดตามสัญญาณชีพ · Vital Sign Monitor</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -19,15 +19,36 @@
           <p class="brand-subtitle">ระบบติดตามสัญญาณชีพทางไกล</p>
         </div>
       </div>
-      <span class="secure-label">เชื่อมต่ออย่างปลอดภัย · HTTPS</span>
+      <div class="topbar-right">
+        <span class="secure-label">เชื่อมต่ออย่างปลอดภัย · HTTPS</span>
+        <div class="dashboard-actions">
+          <label id="node-filter-wrap" class="control-pill hidden">
+            <span>โหนด</span>
+            <select id="node-filter" aria-label="เลือกโหนดเซ็นเซอร์">
+              <option value="all">ทุกโหนด</option>
+            </select>
+          </label>
+          <label id="refresh-interval-wrap" class="control-pill">
+            <span>รีเฟรช</span>
+            <select id="refresh-interval" aria-label="รอบรีเฟรชอัตโนมัติ">
+              <option value="5000">ทุก 5 วิ</option>
+              <option value="15000">ทุก 15 วิ</option>
+              <option value="30000" selected>ทุก 30 วิ</option>
+              <option value="0">ปิด</option>
+            </select>
+          </label>
+          <button id="refresh-button" class="button button-secondary button-compact" type="button">อัปเดต</button>
+          <button id="logout-button" class="button button-secondary button-compact" type="button">ออกจากระบบ</button>
+        </div>
+      </div>
     </header>
 
     <main>
       <section id="login-view" class="login-view">
         <div class="login-heading">
-          <p class="eyebrow">Vital Sign Monitor</p>
+          <p class="eyebrow"><span class="eyebrow-bar" aria-hidden="true"></span>VITAL SIGN MONITOR</p>
           <h1>เข้าสู่ระบบ</h1>
-          <p class="intro">ลงชื่อเข้าใช้เพื่อดูผลการวัดและประวัติสุขภาพ</p>
+          <p class="intro">ลงชื่อเข้าใช้เพื่อดูภาพรวมสัญญาณชีพและประวัติสุขภาพของคุณ</p>
         </div>
 
         <form id="login-form" class="login-card">
@@ -51,30 +72,19 @@
       </section>
 
       <section id="dashboard-view" class="hidden">
-        <div class="dashboard-head">
+        <!-- Hero greeting -->
+        <div class="hero-head">
           <div>
-            <p class="eyebrow">ภาพรวม</p>
-            <h1>ข้อมูลสุขภาพ</h1>
-            <p id="identity" class="identity"></p>
+            <p class="eyebrow"><span class="eyebrow-bar" aria-hidden="true"></span>A LITTLE MORE IN TUNE WITH YOU</p>
+            <h1 class="hero-title">ภาพรวมสุขภาพของคุณ</h1>
+            <p id="identity" class="hero-subtitle">ยินดีต้อนรับกลับมา นี่คือสัญญาณชีพล่าสุดของคุณวันนี้</p>
           </div>
-          <div class="dashboard-actions">
-            <label id="node-filter-wrap" class="node-filter hidden">
-              โหนด
-              <select id="node-filter" aria-label="เลือกโหนดเซ็นเซอร์">
-                <option value="all">ทุกโหนด</option>
-              </select>
-            </label>
-            <label id="refresh-interval-wrap" class="node-filter">
-              รีเฟรชอัตโนมัติ
-              <select id="refresh-interval" aria-label="รอบรีเฟรชอัตโนมัติ">
-                <option value="5000">ทุก 5 วิ</option>
-                <option value="15000">ทุก 15 วิ</option>
-                <option value="30000" selected>ทุก 30 วิ</option>
-                <option value="0">ปิด</option>
-              </select>
-            </label>
-            <button id="refresh-button" class="button button-secondary" type="button">อัปเดตข้อมูล</button>
-            <button id="logout-button" class="button button-secondary" type="button">ออกจากระบบ</button>
+          <div class="date-pill" aria-label="วันที่ปัจจุบัน">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M12 7v5l3 2"></path>
+            </svg>
+            <span id="today-date">—</span>
           </div>
         </div>
 
@@ -82,144 +92,278 @@
           ข้อมูลจำลองสำหรับทดสอบ UI เท่านั้น ไม่ใช่ข้อมูลจริง (ลองสลับตัวกรอง "โหนด" ด้านบนเพื่อดูสถานะปกติ/เฝ้าระวัง)
         </p>
 
-        <div id="status-strip" class="status-strip" aria-label="สถานะเซ็นเซอร์">
-          <span id="live-status" class="status-pill">
-            <span class="status-dot" aria-hidden="true"></span>
-            <span id="live-status-text">รอข้อมูลจากโหนด</span>
-          </span>
-          <span id="finger-status" class="status-pill hidden">
-            <span class="status-dot" aria-hidden="true"></span>
-            <span id="finger-status-text"></span>
-          </span>
+        <!-- Health Profile Banner -->
+        <section class="profile-banner" aria-label="โปรไฟล์สุขภาพ">
+          <div class="profile-arc" aria-hidden="true"></div>
+          <div class="profile-left">
+            <div id="profile-avatar" class="profile-avatar" aria-hidden="true">VS</div>
+            <div class="profile-info">
+              <p class="profile-kicker">MY HEALTH PROFILE · โปรไฟล์สุขภาพ</p>
+              <h2 id="profile-name" class="profile-name">ผู้ใช้งาน</h2>
+              <p id="profile-meta" class="profile-meta">28 ปี · ชาย · กรุ๊ปเลือด A+</p>
+            </div>
+          </div>
+          <div class="profile-stats">
+            <div class="profile-stat">
+              <span class="profile-stat-label">ส่วนสูง</span>
+              <p class="profile-stat-value"><strong id="profile-height">178</strong> <span>cm</span></p>
+            </div>
+            <div class="profile-stat-divider" aria-hidden="true"></div>
+            <div class="profile-stat">
+              <span class="profile-stat-label">น้ำหนัก</span>
+              <p class="profile-stat-value"><strong id="profile-weight">72</strong> <span>kg</span></p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Vital signs section header -->
+        <div class="section-head">
+          <h2>สัญญาณชีพของคุณ</h2>
+          <div id="status-strip" class="status-strip" aria-label="สถานะเซ็นเซอร์">
+            <span id="live-status" class="status-pill">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="live-status-text">รอข้อมูลจากโหนด</span>
+            </span>
+            <span id="finger-status" class="status-pill hidden">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="finger-status-text"></span>
+            </span>
+          </div>
         </div>
 
         <div id="alert-banner" class="alert-banner hidden" role="alert"></div>
 
-        <div class="metric-grid" aria-label="ค่าสัญญาณชีพล่าสุด">
-          <article id="card-hr" class="metric-card">
-            <div class="metric-head">
-              <p class="metric-label">ชีพจร</p>
+        <!-- Primary 3-column vital cards -->
+        <div class="vital-grid" aria-label="ค่าสัญญาณชีพล่าสุด">
+          <article id="card-hr" class="vital-card vital-card-hr">
+            <div class="vital-top">
+              <div class="vital-title-group">
+                <span class="vital-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path d="M12 20.5s-7.5-4.7-9.4-9C1.1 8 3 4.8 6.4 4.5c2-.2 3.7.8 4.6 2.3.9-1.5 2.6-2.5 4.6-2.3 3.4.3 5.3 3.5 3.8 7-1.9 4.3-9.4 9-9.4 9z"/>
+                  </svg>
+                </span>
+                <span class="vital-name">ชีพจร</span>
+              </div>
               <span id="badge-hr" class="metric-badge">รอข้อมูล</span>
             </div>
-            <p id="heart-rate" class="metric-value">—</p>
-            <p class="metric-range">เกณฑ์ปกติ 60–100 bpm</p>
+            <p class="vital-reading">
+              <strong id="heart-rate" class="vital-number">—</strong>
+              <span class="vital-unit">bpm</span>
+            </p>
+            <svg class="vital-wave vital-wave-hr" viewBox="0 0 260 56" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M2 32 H34 L42 26 L48 34 L56 10 L64 48 L71 32 H104 L112 26 L118 34 L126 10 L134 48 L141 32 H174 L182 26 L188 34 L196 10 L204 48 L211 32 H258"/>
+            </svg>
+            <p class="vital-caption">อัตราการเต้นหัวใจขณะพัก · เกณฑ์ปกติ 60–100 bpm</p>
           </article>
-          <article id="card-spo2" class="metric-card">
-            <div class="metric-head">
-              <p class="metric-label">ออกซิเจนในเลือด · SpO₂</p>
-              <span id="badge-spo2" class="metric-badge">รอข้อมูล</span>
-            </div>
-            <p id="spo2" class="metric-value">—</p>
-            <p class="metric-range">เกณฑ์ปกติ ≥ 95%</p>
-          </article>
-          <article id="card-body-temp" class="metric-card">
-            <div class="metric-head">
-              <p class="metric-label">อุณหภูมิร่างกาย</p>
+
+          <article id="card-body-temp" class="vital-card vital-card-temp">
+            <div class="vital-top">
+              <div class="vital-title-group">
+                <span class="vital-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path d="M14 14.76V5a2 2 0 1 0-4 0v9.76a4 4 0 1 0 4 0z"/>
+                    <path d="M12 17a1 1 0 1 0 0-2 1 1 0 0 0 0 2z"/>
+                  </svg>
+                </span>
+                <span class="vital-name">อุณหภูมิร่างกาย</span>
+              </div>
               <span id="badge-body-temp" class="metric-badge">รอข้อมูล</span>
             </div>
-            <p id="body-temp" class="metric-value">—</p>
-            <p class="metric-range">เกณฑ์ปกติ 36.0–37.5 °C</p>
+            <p class="vital-reading">
+              <strong id="body-temp" class="vital-number">—</strong>
+              <span class="vital-unit">°C</span>
+            </p>
+            <svg class="vital-wave vital-wave-temp" viewBox="0 0 260 56" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M2 34 C16 34 22 25 36 25 C50 25 56 36 70 36 C86 36 94 18 110 18 C126 18 134 40 150 40 C166 40 174 12 190 12 C206 12 214 46 230 46 C242 46 250 20 258 14"/>
+            </svg>
+            <p class="vital-caption">อุณหภูมิร่างกาย · เกณฑ์ปกติ 36.0–37.5 °C</p>
           </article>
-          <article id="card-machine-temp" class="metric-card">
-            <div class="metric-head">
-              <p class="metric-label">อุณหภูมิเครื่อง</p>
-              <span id="badge-machine-temp" class="metric-badge">รอข้อมูล</span>
+
+          <article id="card-spo2" class="vital-card vital-card-spo2">
+            <div class="vital-top">
+              <div class="vital-title-group">
+                <span class="vital-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path d="M12 3.5C12 3.5 6 10.2 6 14.5a6 6 0 0 0 12 0C18 10.2 12 3.5 12 3.5z"/>
+                  </svg>
+                </span>
+                <span class="vital-name">ออกซิเจน · SpO₂</span>
+              </div>
+              <span id="badge-spo2" class="metric-badge">รอข้อมูล</span>
             </div>
-            <p id="machine-temp" class="metric-value">—</p>
-            <p class="metric-range">เกณฑ์ปกติ ≤ 45.0 °C</p>
+            <p class="vital-reading">
+              <strong id="spo2" class="vital-number">—</strong>
+              <span class="vital-unit">%</span>
+            </p>
+            <svg class="vital-wave vital-wave-spo2" viewBox="0 0 260 56" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M2 30 C24 30 34 22 54 22 C74 22 86 34 108 34 C130 34 142 20 164 20 C186 20 198 32 220 32 C236 32 248 24 258 24"/>
+            </svg>
+            <p class="vital-caption">ระดับออกซิเจนในเลือด · เกณฑ์ปกติ ≥ 95%</p>
           </article>
         </div>
 
-        <section class="ai-card" aria-labelledby="ai-heading">
-          <div class="ai-head">
-            <div class="ai-head-title">
-              <h2 id="ai-heading">วิเคราะห์แนวโน้มและความเสี่ยง (AI)</h2>
-              <span id="ai-risk-badge" class="metric-badge">รอข้อมูล</span>
-              <span id="ai-source-badge" class="ai-source hidden"></span>
+        <!-- Secondary row: Machine temp + Make room for more -->
+        <div class="secondary-grid">
+          <article id="card-machine-temp" class="vital-card vital-card-machine">
+            <div class="vital-top">
+              <div class="vital-title-group">
+                <span class="vital-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <rect x="4" y="4" width="16" height="16" rx="3"/>
+                    <path d="M9 9h6v6H9z"/>
+                  </svg>
+                </span>
+                <span class="vital-name">อุณหภูมิเครื่อง</span>
+              </div>
+              <span id="badge-machine-temp" class="metric-badge">รอข้อมูล</span>
             </div>
-            <button id="ai-analyze-button" class="button button-compact" type="button">วิเคราะห์ด้วย AI</button>
-          </div>
-          <div id="ai-trends" class="ai-trends hidden" aria-label="แนวโน้มตัวชี้วัด"></div>
-          <div class="ai-grid">
-            <div id="ai-summary-panel" class="ai-panel ai-panel-summary">
-              <p class="ai-panel-label">สรุปคำตอบและคำแนะนำ</p>
-              <p id="ai-headline" class="ai-headline">พร้อมวิเคราะห์ข้อมูลสัญญาณชีพ</p>
-              <p id="ai-summary" class="ai-summary">กดปุ่ม "วิเคราะห์ด้วย AI" เพื่อประเมินคะแนนความเสี่ยงและสรุปแนวโน้มสัญญาณชีพ</p>
+            <div class="machine-row">
+              <p class="vital-reading">
+                <strong id="machine-temp" class="vital-number">—</strong>
+                <span class="vital-unit">°C</span>
+              </p>
+              <p class="vital-caption">สถานะอุปกรณ์ · เกณฑ์ปกติ ≤ 45.0 °C</p>
             </div>
-            <div class="ai-panel">
-              <p class="ai-panel-label">ประเด็นที่พบ</p>
-              <ul id="ai-findings" class="ai-findings"></ul>
-            </div>
-          </div>
-          <p id="ai-disclaimer" class="ai-disclaimer">การวิเคราะห์นี้เป็นข้อมูลเบื้องต้นเพื่อช่วยเฝ้าระวังเท่านั้น ไม่ใช่การวินิจฉัยทางการแพทย์</p>
-        </section>
+          </article>
 
-        <section class="trend-card" aria-labelledby="trend-heading">
-          <div class="trend-head">
-            <div>
-              <h2 id="trend-heading">แนวโน้มตามเวลา</h2>
-              <p>แสดงข้อมูลทีละตัวชี้วัด</p>
-            </div>
-            <div class="trend-controls">
-              <label>
-                ตัวชี้วัด
-                <select id="trend-metric">
+          <button id="add-info-card" class="add-more-card" type="button">
+            <span class="add-more-plus" aria-hidden="true">+</span>
+            <strong class="add-more-title">เพิ่มข้อมูลสุขภาพเพิ่มเติม</strong>
+            <span id="profile-note-preview" class="add-more-desc">เก็บบันทึกสุขภาพและข้อมูลส่วนตัวของคุณไว้ในที่เดียว</span>
+            <span class="add-more-link">แก้ไขโปรไฟล์และบันทึก →</span>
+          </button>
+        </div>
+
+        <!-- Overview Chart (Left) + Gentle Reminder & AI (Right) -->
+        <div class="overview-grid">
+          <section class="trend-card" aria-labelledby="trend-heading">
+            <div class="trend-head">
+              <div>
+                <h2 id="trend-heading">ภาพรวมชีพจร</h2>
+                <p id="trend-subtitle" class="trend-subtitle">มุมมองแนวโน้มสัญญาณชีพของคุณตามช่วงเวลา</p>
+              </div>
+              <div class="trend-controls">
+                <select id="trend-metric" class="metric-select" aria-label="เลือกตัวชี้วัด">
                   <option value="hr">ชีพจร</option>
                   <option value="spo2">SpO₂</option>
                   <option value="body_temp">อุณหภูมิร่างกาย</option>
                   <option value="machine_temp">อุณหภูมิเครื่อง</option>
                 </select>
-              </label>
-              <label>
-                ช่วงเวลา
-                <select id="trend-range">
-                  <option value="1">1 ชั่วโมง</option>
+                <div class="range-segmented" role="group" aria-label="เลือกช่วงเวลา">
+                  <button type="button" class="range-btn is-active" data-range="1">1 ชม.</button>
+                  <button type="button" class="range-btn" data-range="6">6 ชม.</button>
+                  <button type="button" class="range-btn" data-range="24">24 ชม.</button>
+                </div>
+                <select id="trend-range" class="visually-hidden" aria-hidden="true" tabindex="-1">
+                  <option value="1" selected>1 ชั่วโมง</option>
                   <option value="6">6 ชั่วโมง</option>
                   <option value="24">24 ชั่วโมง</option>
                 </select>
-              </label>
+              </div>
             </div>
-          </div>
-          <div id="trend-summary" class="trend-summary hidden" role="status" aria-live="polite">
-            <span id="trend-count" class="trend-count"></span>
-            <span class="trend-summary-divider" aria-hidden="true"></span>
-            <span class="trend-latest-label">ล่าสุด</span>
-            <strong id="trend-latest"></strong>
-            <span id="trend-latest-time" class="trend-latest-time"></span>
-            <span class="trend-summary-divider" aria-hidden="true"></span>
-            <span id="trend-stats" class="trend-latest-time"></span>
-          </div>
-          <div class="chart-wrap">
-            <svg id="trend-chart" class="trend-chart" viewBox="0 0 760 250" role="img"
-              aria-labelledby="trend-chart-title trend-chart-description">
-              <title id="trend-chart-title">กราฟแนวโน้มข้อมูล</title>
-              <desc id="trend-chart-description"></desc>
-              <defs>
-                <linearGradient id="trend-area-fill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#2a9d77" stop-opacity=".16"></stop>
-                  <stop offset="100%" stop-color="#2a9d77" stop-opacity="0"></stop>
-                </linearGradient>
-              </defs>
-              <g id="chart-grid" class="chart-grid"></g>
-              <path id="trend-area" class="trend-area"></path>
-              <path id="trend-line" class="trend-line"></path>
-              <g id="trend-points"></g>
-            </svg>
-            <div id="trend-tooltip" class="trend-tooltip" aria-hidden="true">
-              <span id="trend-tooltip-date" class="trend-tooltip-date"></span>
-              <strong id="trend-tooltip-value"></strong>
-            </div>
-            <p id="trend-empty" class="empty-state hidden">ไม่มีข้อมูลในช่วงเวลาที่เลือก</p>
-          </div>
-        </section>
 
+            <div class="trend-avg-row">
+              <p class="trend-avg-reading">
+                <strong id="trend-average">—</strong>
+                <span id="trend-average-unit">ค่าเฉลี่ย</span>
+              </p>
+              <span class="trend-legend">
+                <span class="trend-legend-dot" aria-hidden="true"></span>
+                <span id="trend-legend-label">ชีพจร</span>
+              </span>
+            </div>
+
+            <div class="chart-wrap">
+              <svg id="trend-chart" class="trend-chart" viewBox="0 0 760 250" role="img"
+                aria-labelledby="trend-chart-title trend-chart-description">
+                <title id="trend-chart-title">กราฟแนวโน้มข้อมูล</title>
+                <desc id="trend-chart-description"></desc>
+                <defs>
+                  <linearGradient id="trend-area-fill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#6A8673" stop-opacity=".22"></stop>
+                    <stop offset="100%" stop-color="#6A8673" stop-opacity="0"></stop>
+                  </linearGradient>
+                </defs>
+                <g id="chart-grid" class="chart-grid"></g>
+                <path id="trend-area" class="trend-area"></path>
+                <path id="trend-line" class="trend-line"></path>
+                <g id="trend-points"></g>
+              </svg>
+              <div id="trend-tooltip" class="trend-tooltip" aria-hidden="true">
+                <span id="trend-tooltip-date" class="trend-tooltip-date"></span>
+                <strong id="trend-tooltip-value"></strong>
+              </div>
+              <p id="trend-empty" class="empty-state hidden">ไม่มีข้อมูลในช่วงเวลาที่เลือก</p>
+            </div>
+
+            <div id="trend-summary" class="trend-footer hidden" role="status" aria-live="polite">
+              <div class="trend-minmax">
+                <span>ต่ำสุด <strong id="trend-min">—</strong></span>
+                <span>สูงสุด <strong id="trend-max">—</strong></span>
+                <span class="trend-latest-pill">ล่าสุด <strong id="trend-latest">—</strong> <span id="trend-latest-time"></span></span>
+              </div>
+              <span id="trend-count" class="trend-count"></span>
+            </div>
+          </section>
+
+          <aside id="ai-summary-panel" class="reminder-card" aria-labelledby="ai-heading">
+            <div class="reminder-top">
+              <span class="reminder-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path d="M19 5c-6.5 0-11 3.8-12.5 10.5C6.2 17 6 19 6 19s2-.2 3.5-.5C16.2 17 20 12.5 20 6c0-.6-.4-1-1-1z"/>
+                  <path d="M6 19c2.5-3.5 6-6.5 10-8.5"/>
+                </svg>
+              </span>
+              <div class="reminder-badges">
+                <span id="ai-risk-badge" class="metric-badge">รอข้อมูล</span>
+                <span id="ai-source-badge" class="ai-source hidden"></span>
+              </div>
+            </div>
+
+            <p id="ai-heading" class="reminder-kicker">A GENTLE REMINDER · วิเคราะห์ด้วย AI</p>
+            <h2 id="ai-headline" class="reminder-title">สุขภาพที่ดีเริ่มต้นจากช่วงเวลาเล็กๆ</h2>
+            <p id="ai-summary" class="reminder-body">สูดหายใจลึกๆ ยืดเส้นยืดสายสักหน่อย และอย่าลืมดื่มน้ำให้เพียงพอ หรือกดปุ่มด้านล่างเพื่อวิเคราะห์สัญญาณชีพด้วย AI</p>
+
+            <div id="ai-trends" class="ai-trends hidden" aria-label="แนวโน้มตัวชี้วัด"></div>
+            <ul id="ai-findings" class="ai-findings"></ul>
+
+            <button id="ai-analyze-button" class="button button-sage" type="button">วิเคราะห์ด้วย AI</button>
+
+            <div class="ai-chat-section" aria-label="ถามตอบสุขภาพเพิ่มเติมด้วย AI">
+              <div class="ai-chat-head">
+                <p class="ai-chat-label">ถามต่อจากข้อมูลเซ็นเซอร์ของคุณ</p>
+                <button id="ai-chat-clear" class="ai-chat-clear hidden" type="button">ล้างแชต</button>
+              </div>
+              <div class="ai-quick-prompts" aria-label="คำถามแนะนำ">
+                <button type="button" class="ai-prompt-chip" data-prompt="ชีพจรและ SpO₂ ตอนนี้ปกติไหม?">ชีพจรตอนนี้ปกติไหม?</button>
+                <button type="button" class="ai-prompt-chip" data-prompt="สรุปแนวโน้มสัญญาณชีพของฉันวันนี้หน่อย">สรุปแนวโน้มวันนี้</button>
+                <button type="button" class="ai-prompt-chip" data-prompt="จากค่าล่าสุด ควรดูแลตัวเองหรือพักผ่อนอย่างไร?">ควรดูแลตัวเองอย่างไร?</button>
+              </div>
+              <div id="ai-chat-log" class="ai-chat-log hidden" role="log" aria-live="polite"></div>
+              <form id="ai-chat-form" class="ai-chat-form">
+                <input id="ai-chat-input" type="text" maxlength="500" placeholder="พิมพ์คำถามเกี่ยวกับสัญญาณชีพของคุณ..." autocomplete="off" required>
+                <button id="ai-chat-send" class="button button-sage button-compact" type="submit">ส่ง</button>
+              </form>
+            </div>
+
+            <div class="reminder-footer">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3.5C12 3.5 6.5 10 6.5 14.2a5.5 5.5 0 0 0 11 0C17.5 10 12 3.5 12 3.5z"/>
+              </svg>
+              <p id="ai-disclaimer">การวิเคราะห์นี้เป็นข้อมูลเบื้องต้นเพื่อช่วยเฝ้าระวังเท่านั้น ไม่ใช่การวินิจฉัยทางการแพทย์</p>
+            </div>
+          </aside>
+        </div>
+
+        <!-- History Table -->
         <section class="history-card" aria-labelledby="history-title">
           <div class="history-head">
-            <h2 id="history-title">ประวัติการวัด</h2>
-            <div class="history-head-right">
+            <div>
+              <h2 id="history-title">ประวัติการวัดล่าสุด</h2>
               <span id="updated-at" class="updated">ยังไม่มีการอัปเดต</span>
-              <button id="export-csv-button" class="button button-secondary button-compact hidden" type="button">ส่งออก CSV</button>
             </div>
+            <button id="export-csv-button" class="button button-secondary button-compact hidden" type="button">ส่งออก CSV</button>
           </div>
           <div id="empty-state" class="empty-state">กำลังโหลดข้อมูล…</div>
           <div id="history-table-wrap" class="table-wrap hidden">
@@ -228,7 +372,7 @@
                 <tr>
                   <th scope="col">เวลา</th>
                   <th scope="col">โหนด</th>
-                  <th scope="col">อัตราการเต้นของหัวใจ</th>
+                  <th scope="col">ชีพจร</th>
                   <th scope="col">SpO₂</th>
                   <th scope="col">อุณหภูมิร่างกาย</th>
                   <th scope="col">อุณหภูมิเครื่อง</th>
@@ -238,9 +382,54 @@
             </table>
           </div>
         </section>
+
         <p id="dashboard-message" class="message" role="status" aria-live="polite"></p>
       </section>
     </main>
+  </div>
+
+  <!-- Profile & Notes Modal -->
+  <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+    <form id="profile-form" class="modal-card">
+      <div class="modal-head">
+        <h2 id="profile-modal-title">ข้อมูลสุขภาพส่วนตัว</h2>
+        <button id="profile-modal-close" class="modal-close" type="button" aria-label="ปิดหน้าต่าง">&times;</button>
+      </div>
+      <div class="modal-grid">
+        <div class="field">
+          <label for="input-profile-name">ชื่อแสดงผล</label>
+          <input id="input-profile-name" type="text" placeholder="Alex Johnson">
+        </div>
+        <div class="field">
+          <label for="input-profile-age">อายุ (ปี)</label>
+          <input id="input-profile-age" type="number" min="1" max="130" placeholder="28">
+        </div>
+        <div class="field">
+          <label for="input-profile-gender">เพศ</label>
+          <input id="input-profile-gender" type="text" placeholder="ชาย / หญิง">
+        </div>
+        <div class="field">
+          <label for="input-profile-blood">กรุ๊ปเลือด</label>
+          <input id="input-profile-blood" type="text" placeholder="A+">
+        </div>
+        <div class="field">
+          <label for="input-profile-height">ส่วนสูง (cm)</label>
+          <input id="input-profile-height" type="number" min="40" max="260" placeholder="178">
+        </div>
+        <div class="field">
+          <label for="input-profile-weight">น้ำหนัก (kg)</label>
+          <input id="input-profile-weight" type="number" min="5" max="300" step="0.1" placeholder="72">
+        </div>
+      </div>
+      <div class="field">
+        <label for="input-profile-notes">บันทึกสุขภาพเพิ่มเติม</label>
+        <textarea id="input-profile-notes" rows="3" placeholder="เช่น โรคประจำตัว ยาที่ทาน หรืออาการที่ต้องการติดตาม"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button id="profile-cancel" class="button button-secondary" type="button">ยกเลิก</button>
+        <button class="button button-sage" type="submit">บันทึกข้อมูล</button>
+      </div>
+    </form>
   </div>
 
   <script src="./app.js" defer></script>

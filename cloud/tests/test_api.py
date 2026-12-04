@@ -245,3 +245,124 @@ def test_analyze_uses_gemini_when_configured(api, monkeypatch):
     body = response.json()
     assert body["source"] == "gemini"
     assert body["summary"] == "สรุปจาก Gemini: สัญญาณชีพปกติทั้งหมด"
+
+
+def test_google_api_key_env_var_precedence(api, monkeypatch):
+    backend, _ = api
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert backend._get_google_api_key() == ""
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-only-key")
+    assert backend._get_google_api_key() == "gemini-only-key"
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-primary-key")
+    assert backend._get_google_api_key() == "google-primary-key"
+
+
+def test_analyze_chat_requires_auth_and_non_empty_message(api):
+    backend, client = api
+    create_user(backend)
+
+    unauth = client.post("/analyze/chat", json={"userID": 1, "message": "ชีพจรปกติไหม"})
+    assert unauth.status_code == 401
+
+    viewer = login(client, kind="viewer").json()
+    empty = client.post(
+        "/analyze/chat",
+        json={"userID": viewer["userID"], "message": "   "},
+        headers={"Authorization": f"Bearer {viewer['token']}"},
+    )
+    assert empty.status_code == 400
+
+
+def test_analyze_chat_fallback_and_gemini_follow_up(api, monkeypatch):
+    backend, client = api
+    create_user(backend)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    gw = login(client, kind="gateway").json()
+    client.post(
+        "/measurements",
+        json={
+            "userID": gw["userID"],
+            "token": gw["token"],
+            "measurements": [
+                {"node_id": "node-1", "hr": 72, "spo2": 98, "body_temp": 36.6, "t": 100},
+            ],
+        },
+    )
+
+    viewer = login(client, kind="viewer").json()
+    headers = {"Authorization": f"Bearer {viewer['token']}"}
+
+    fallback = client.post(
+        "/analyze/chat",
+        json={"userID": viewer["userID"], "node_id": "node-1", "message": "ชีพจรตอนนี้ปกติไหม?"},
+        headers=headers,
+    )
+    assert fallback.status_code == 200
+    fb_body = fallback.json()
+    assert fb_body["success"] is True
+    assert fb_body["source"] == "rule-based"
+    assert "72 bpm" in fb_body["reply"]
+    assert fb_body["disclaimer"]
+
+    seen = {}
+
+    def fake_answer(question, analysis, recent_readings, history, node_id=None):
+        seen["question"] = question
+        seen["history_len"] = len(history)
+        seen["sample_count"] = analysis["sample_count"]
+        return "ชีพจร 72 bpm อยู่ในเกณฑ์พักผ่อนปกติ แนะนำให้ดื่มน้ำและพักผ่อนให้เพียงพอครับ"
+
+    monkeypatch.setattr(backend, "answer_health_question_with_gemini", fake_answer)
+    gemini_resp = client.post(
+        "/analyze/chat",
+        json={
+            "userID": viewer["userID"],
+            "node_id": "node-1",
+            "message": "แล้วควรออกกำลังกายเบาๆ ได้ไหม?",
+            "history": [
+                {"role": "user", "text": "ชีพจรตอนนี้ปกติไหม?"},
+                {"role": "model", "text": "ชีพจรล่าสุด 72 bpm ปกติ"},
+            ],
+        },
+        headers=headers,
+    )
+    assert gemini_resp.status_code == 200
+    g_body = gemini_resp.json()
+    assert g_body["source"] == "gemini"
+    assert "72 bpm" in g_body["reply"]
+    assert seen == {
+        "question": "แล้วควรออกกำลังกายเบาๆ ได้ไหม?",
+        "history_len": 2,
+        "sample_count": 1,
+    }
+
+
+def test_ai_endpoints_are_rate_limited(api, monkeypatch):
+    backend, client = api
+    create_user(backend)
+    monkeypatch.setattr(backend, "AI_RATE_LIMIT", 2)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    viewer = login(client, kind="viewer").json()
+    headers = {"Authorization": f"Bearer {viewer['token']}"}
+
+    assert client.post("/analyze", json={"userID": viewer["userID"]}, headers=headers).status_code == 200
+    assert client.post(
+        "/analyze/chat",
+        json={"userID": viewer["userID"], "message": "สวัสดี"},
+        headers=headers,
+    ).status_code == 200
+
+    limited = client.post(
+        "/analyze/chat",
+        json={"userID": viewer["userID"], "message": "ถามซ้ำ"},
+        headers=headers,
+    )
+    assert limited.status_code == 429
+    assert "Retry-After" in limited.headers
