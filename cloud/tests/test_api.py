@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("VSM_DB", str(tmp_path / "test.db"))
+    monkeypatch.setenv("VSM_ENV", "production")
     monkeypatch.setenv("VSM_CORS_ORIGINS", "https://dashboard.example.test")
     backend_path = Path(__file__).resolve().parents[1] / "main.py"
     module_name = f"cloud_main_test_{uuid.uuid4().hex}"
@@ -137,7 +138,8 @@ def test_duplicate_session_id_is_deduplicated(api):
         },
     )
     assert first.status_code == 200
-    assert first.json() == {"success": True}
+    assert first.json()["success"] is True
+    assert first.json()["ai_decision"]["action"] == "normal"
 
     second_creds = login(client).json()
     second = client.post(
@@ -160,3 +162,293 @@ def test_duplicate_session_id_is_deduplicated(api):
     )
     assert fetched.status_code == 200
     assert len(fetched.json()["measurements"]) == 1
+
+
+def test_analyze_requires_viewer_token(api):
+    backend, client = api
+    create_user(backend)
+    response = client.post("/analyze", json={"userID": 1})
+    assert response.status_code == 401
+
+
+def test_analyze_rule_based_fallback_and_node_filter(api, monkeypatch):
+    backend, client = api
+    create_user(backend)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    gw = login(client, kind="gateway").json()
+    client.post(
+        "/measurements",
+        json={
+            "userID": gw["userID"],
+            "token": gw["token"],
+            "measurements": [
+                {"node_id": "node-1", "hr": 72, "spo2": 98, "body_temp": 36.6, "t": 100},
+                {"node_id": "node-2", "hr": 105, "spo2": 93, "body_temp": 37.9, "t": 110},
+                {"node_id": "node-2", "hr": 112, "spo2": 92, "body_temp": 38.2, "t": 120},
+            ],
+        },
+    )
+
+    viewer = login(client, kind="viewer").json()
+    headers = {"Authorization": f"Bearer {viewer['token']}"}
+
+    node1 = client.post(
+        "/analyze",
+        json={"userID": viewer["userID"], "node_id": "node-1"},
+        headers=headers,
+    )
+    assert node1.status_code == 200
+    data1 = node1.json()
+    assert data1["success"] is True
+    assert data1["source"] == "rule-based"
+    assert data1["risk_level"] == "low"
+    assert data1["sample_count"] == 1
+
+    node2 = client.post(
+        "/analyze",
+        json={"userID": viewer["userID"], "node_id": "node-2"},
+        headers=headers,
+    )
+    assert node2.status_code == 200
+    data2 = node2.json()
+    assert data2["source"] == "rule-based"
+    assert data2["risk_level"] == "high"
+    assert data2["risk_score"] >= 5
+    assert data2["sample_count"] == 2
+
+
+def test_analyze_uses_gemini_when_configured(api, monkeypatch):
+    backend, client = api
+    create_user(backend)
+
+    gw = login(client, kind="gateway").json()
+    client.post(
+        "/measurements",
+        json={
+            "userID": gw["userID"],
+            "token": gw["token"],
+            "measurements": [{"node_id": "node-1", "hr": 74, "spo2": 98, "body_temp": 36.7, "t": 100}],
+        },
+    )
+
+    monkeypatch.setattr(
+        backend,
+        "summarize_with_gemini",
+        lambda analysis, node_id=None: "สรุปจาก Gemini: สัญญาณชีพปกติทั้งหมด",
+    )
+    viewer = login(client, kind="viewer").json()
+    response = client.post(
+        "/analyze",
+        json={"userID": viewer["userID"], "node_id": "node-1"},
+        headers={"Authorization": f"Bearer {viewer['token']}"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "gemini"
+    assert body["summary"] == "สรุปจาก Gemini: สัญญาณชีพปกติทั้งหมด"
+
+
+def test_google_api_key_env_var_precedence(api, monkeypatch):
+    backend, _ = api
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert backend._get_google_api_key() == ""
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-only-key")
+    assert backend._get_google_api_key() == "gemini-only-key"
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-primary-key")
+    assert backend._get_google_api_key() == "google-primary-key"
+
+
+def test_analyze_chat_requires_auth_and_non_empty_message(api):
+    backend, client = api
+    create_user(backend)
+
+    unauth = client.post("/analyze/chat", json={"userID": 1, "message": "ชีพจรปกติไหม"})
+    assert unauth.status_code == 401
+
+    viewer = login(client, kind="viewer").json()
+    empty = client.post(
+        "/analyze/chat",
+        json={"userID": viewer["userID"], "message": "   "},
+        headers={"Authorization": f"Bearer {viewer['token']}"},
+    )
+    assert empty.status_code == 400
+
+
+def test_analyze_chat_fallback_and_gemini_follow_up(api, monkeypatch):
+    backend, client = api
+    create_user(backend)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    gw = login(client, kind="gateway").json()
+    client.post(
+        "/measurements",
+        json={
+            "userID": gw["userID"],
+            "token": gw["token"],
+            "measurements": [
+                {"node_id": "node-1", "hr": 72, "spo2": 98, "body_temp": 36.6, "t": 100},
+            ],
+        },
+    )
+
+    viewer = login(client, kind="viewer").json()
+    headers = {"Authorization": f"Bearer {viewer['token']}"}
+
+    fallback = client.post(
+        "/analyze/chat",
+        json={"userID": viewer["userID"], "node_id": "node-1", "message": "ชีพจรตอนนี้ปกติไหม?"},
+        headers=headers,
+    )
+    assert fallback.status_code == 200
+    fb_body = fallback.json()
+    assert fb_body["success"] is True
+    assert fb_body["source"] == "rule-based"
+    assert "72 bpm" in fb_body["reply"]
+    assert fb_body["disclaimer"]
+
+    seen = {}
+
+    def fake_answer(question, analysis, recent_readings, history, node_id=None):
+        seen["question"] = question
+        seen["history_len"] = len(history)
+        seen["sample_count"] = analysis["sample_count"]
+        return "ชีพจร 72 bpm อยู่ในเกณฑ์พักผ่อนปกติ แนะนำให้ดื่มน้ำและพักผ่อนให้เพียงพอครับ"
+
+    monkeypatch.setattr(backend, "answer_health_question_with_gemini", fake_answer)
+    gemini_resp = client.post(
+        "/analyze/chat",
+        json={
+            "userID": viewer["userID"],
+            "node_id": "node-1",
+            "message": "แล้วควรออกกำลังกายเบาๆ ได้ไหม?",
+            "history": [
+                {"role": "user", "text": "ชีพจรตอนนี้ปกติไหม?"},
+                {"role": "model", "text": "ชีพจรล่าสุด 72 bpm ปกติ"},
+            ],
+        },
+        headers=headers,
+    )
+    assert gemini_resp.status_code == 200
+    g_body = gemini_resp.json()
+    assert g_body["source"] == "gemini"
+    assert "72 bpm" in g_body["reply"]
+    assert seen == {
+        "question": "แล้วควรออกกำลังกายเบาๆ ได้ไหม?",
+        "history_len": 2,
+        "sample_count": 1,
+    }
+
+
+def test_ai_endpoints_are_rate_limited(api, monkeypatch):
+    backend, client = api
+    create_user(backend)
+    monkeypatch.setattr(backend, "AI_RATE_LIMIT", 2)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    viewer = login(client, kind="viewer").json()
+    headers = {"Authorization": f"Bearer {viewer['token']}"}
+
+    assert client.post("/analyze", json={"userID": viewer["userID"]}, headers=headers).status_code == 200
+    assert client.post(
+        "/analyze/chat",
+        json={"userID": viewer["userID"], "message": "สวัสดี"},
+        headers=headers,
+    ).status_code == 200
+
+    limited = client.post(
+        "/analyze/chat",
+        json={"userID": viewer["userID"], "message": "ถามซ้ำ"},
+        headers=headers,
+    )
+    assert limited.status_code == 429
+    assert "Retry-After" in limited.headers
+
+
+def test_env_production_default_has_strict_cors(api):
+    _, client = api
+    cfg = client.get("/config")
+    assert cfg.status_code == 200
+    assert cfg.json() == {"env": "production", "testing": False}
+
+    disallowed = client.options(
+        "/login",
+        headers={
+            "Origin": "http://unlisted.example.test",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert "access-control-allow-origin" not in disallowed.headers
+
+    allowed = client.options(
+        "/login",
+        headers={
+            "Origin": "https://dashboard.example.test",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert allowed.headers.get("access-control-allow-origin") == "https://dashboard.example.test"
+
+
+def test_env_testing_relaxes_cors_and_exposes_testing_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("VSM_DB", str(tmp_path / "test_env.db"))
+    monkeypatch.setenv("VSM_ENV", "testing")
+    monkeypatch.setenv("VSM_CORS_ORIGINS", "")
+
+    backend_path = Path(__file__).resolve().parents[1] / "main.py"
+    module_name = f"cloud_main_testing_{uuid.uuid4().hex}"
+    spec = importlib.util.spec_from_file_location(module_name, backend_path)
+    backend = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = backend
+    try:
+        spec.loader.exec_module(backend)
+        with TestClient(backend.app) as client:
+            cfg = client.get("/config")
+            assert cfg.status_code == 200
+            assert cfg.json() == {"env": "testing", "testing": True}
+
+            preflight = client.options(
+                "/login",
+                headers={
+                    "Origin": "http://localhost:8080",
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            assert preflight.status_code == 200
+            assert preflight.headers.get("access-control-allow-origin") == "*"
+    finally:
+        sys.modules.pop(module_name, None)
+
+
+def test_post_measurements_returns_closed_loop_ai_decision(api, monkeypatch):
+    backend, client = api
+    create_user(backend)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setattr(
+        backend,
+        "summarize_with_gemini",
+        lambda analysis, node_id=None: "Gemini AI: ตรวจพบชีพจรสูงและ SpO2 ต่ำ แนะนำให้แจ้งเตือนทันที",
+    )
+
+    gw = login(client, kind="gateway").json()
+    resp = client.post(
+        "/measurements",
+        json={
+            "userID": gw["userID"],
+            "token": gw["token"],
+            "measurements": [
+                {"node_id": "node-1", "hr": 132, "spo2": 89, "body_temp": 38.9, "t": 100},
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    decision = resp.json()["ai_decision"]
+    assert decision["source"] == "gemini"
+    assert decision["action"] == "alert"
+    assert decision["risk_level"] == "high"
+    assert "Gemini AI" in decision["summary"]

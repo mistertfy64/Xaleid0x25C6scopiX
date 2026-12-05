@@ -5,10 +5,12 @@
 เปิดเซิร์ฟเวอร์จากโฟลเดอร์หลักของ repository:
 
 ```sh
-python -m http.server 8080 --directory dashboard
+python -m http.server 8080 --directory cloud/dashboard
 ```
 
-เปิด `http://localhost:8080` แล้วกรอก URL ของ Cloud API ที่ใช้ HTTPS พร้อมชื่อผู้ใช้และรหัสผ่านของบัญชีผู้ดูแล สำหรับ origin นี้ ให้ตั้งค่า `VSM_CORS_ORIGINS=http://localhost:8080` ในไฟล์ `.env` ของ Cloud แล้วเริ่ม backend ใหม่ เมื่อนำไปใช้งานจริง ให้เปิดหน้าเว็บผ่าน HTTPS และเพิ่ม origin ของหน้าเว็บนั้นใน `VSM_CORS_ORIGINS`
+เปิด `http://localhost:8080` แล้วกรอก URL ของ Cloud API ที่ใช้ HTTPS พร้อมชื่อผู้ใช้และรหัสผ่านของบัญชีผู้ดูแล สำหรับ origin นี้ ให้ตั้งค่า `VSM_CORS_ORIGINS=http://localhost:8080` ในไฟล์ `.env` ของ Cloud แล้วเริ่ม backend ใหม่ หากต้องการเปิดใช้งานผู้ช่วย AI แบบไม่วินิจฉัยโรคและการถาม-ตอบต่อเนื่อง ให้ตั้งค่า `GOOGLE_API_KEY` (หรือ `GEMINI_API_KEY`) ในไฟล์ `.env` ของ Cloud ด้วย
+
+สำหรับการทดสอบในเครื่องโดยไม่ต้องตั้งค่าใบรับรอง HTTPS หรือ CORS ให้ตั้งค่า `VSM_ENV=testing` ใน `cloud/.env` แล้วเริ่ม backend ใหม่ ระบบจะผ่อนปรน CORS (`*`) และอนุญาตให้แดชบอร์ดเชื่อมต่อผ่าน `http://` ได้ (ค่าเริ่มต้นคือ `VSM_ENV=production` ซึ่งบังคับ HTTPS และ CORS ที่กำหนดไว้เท่านั้น) เมื่อนำไปใช้งานจริง ให้ใช้ `VSM_ENV=production` เปิดหน้าเว็บผ่าน HTTPS และเพิ่ม origin ของหน้าเว็บนั้นใน `VSM_CORS_ORIGINS`
 
 ## ตัวอย่างข้อมูลสำหรับทดสอบ UI
 

@@ -1,0 +1,30 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vsm-cloud-api
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      VSM_DB: /data/vsm.db
+    ports:
+      - "${VSM_API_BIND:-127.0.0.1:8000}:8000"
+    volumes:
+      - vsm-data:/data
+    restart: unless-stopped
+
+  dashboard:
+    image: nginx:alpine
+    container_name: vsm-cloud-dashboard
+    ports:
+      - "${VSM_DASHBOARD_BIND:-127.0.0.1:8080}:80"
+    volumes:
+      - ./dashboard:/usr/share/nginx/html:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  vsm-data:

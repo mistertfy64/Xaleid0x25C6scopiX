@@ -7,7 +7,7 @@ After=network-online.target mosquitto.service
 Type=simple
 User=vsm
 Group=vsm
-SupplementaryGroups=dialout i2c
+SupplementaryGroups=dialout i2c gpio
 WorkingDirectory=/opt/vsm/gateway
 EnvironmentFile=/etc/vsm/gateway.env
 Environment=PYTHONUNBUFFERED=1
