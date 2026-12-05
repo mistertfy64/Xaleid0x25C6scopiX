@@ -265,7 +265,13 @@ def read_dht11():
 
 def enrich_reading(reading):
     dht_temp, dht_humidity = read_dht11()
-    machine_temp = read_machine_temp()
+    """
+    Apparently this makes the gateway not work, and I don't see it used
+    for anything non-trivial, maybe it's an issue with the I2C wiring?
+    - mistertfy64
+    """
+    # machine_temp = read_machine_temp()
+    machine_temp = None
     if machine_temp is None and dht_temp is not None:
         machine_temp = dht_temp
     reading["machine_temp"] = machine_temp
