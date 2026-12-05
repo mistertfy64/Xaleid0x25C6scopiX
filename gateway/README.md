@@ -64,8 +64,9 @@ Zero 2 W:
   - Pin 18 (`GPIO 24`) → ECHO (through level shifter)
   - Pin 17 (3.3V) → LV
 - **Servo #1** (local actuator; rotates `0°` → `90°` when HC-SR04 detects an
-  object within `10 cm`, holds `90°` for `3 s` after the object leaves, then
-  returns to `0°`):
+  object within `20 cm`, holds `90°` for `3 s` after the object leaves, then
+  returns to `0°`; configurable via `VSM_PROXIMITY_THRESHOLD_CM` and
+  `VSM_SERVO_HOLD_SECONDS`):
   - Pin 32 (`GPIO 12` PWM) → Signal (use external 5V supply if the servo causes
     Pi brownouts, with common GND)
 

@@ -22,6 +22,10 @@
     GND    -> GND (all modules)
     GPIO22 -> SCL (all modules)
     GPIO21 -> SDA (all modules)
+    GPIO25 -> RGB LED Red
+    GPIO26 -> RGB LED Green
+    GPIO27 -> RGB LED Blue
+    GPIO33 -> Active Buzzer
 
   Libraries (Arduino Library Manager):
     - SparkFun MAX3010x Pulse and Proximity Sensor Library
@@ -58,6 +62,26 @@
 
 #define SDA_PIN 21
 #define SCL_PIN 22
+
+// RGB LED & Active Buzzer pins
+#define RGB_R_PIN  25
+#define RGB_G_PIN  26
+#define RGB_B_PIN  27
+#define BUZZER_PIN 33
+
+// Change to true if the module is active-low / common-anode
+#define RGB_COMMON_ANODE  false
+#define BUZZER_ACTIVE_LOW false
+
+// Local RGB LED / Buzzer alert thresholds
+const int HR_ALERT_LOW    = 50;
+const int HR_WARN_LOW     = 60;
+const int HR_WARN_HIGH    = 100;
+const int HR_ALERT_HIGH   = 120;
+const int SPO2_ALERT_LOW  = 92;
+const int SPO2_WARN_LOW   = 95;
+const float TEMP_WARN_C   = 37.5f;
+const float TEMP_ALERT_C  = 38.5f;
 
 const unsigned long PUBLISH_INTERVAL_MS = 2000;
 const unsigned long TEMP_INTERVAL_MS    = 500;
@@ -160,6 +184,36 @@ unsigned long lastMqttTry = 0;
 unsigned long lastPublish = 0;
 uint32_t seq = 0;
 bool otaStarted = false;
+
+// Local RGB & Buzzer alert state (non-blocking)
+unsigned long shortBeepUntil = 0;
+unsigned long lastBlinkMs    = 0;
+bool alertPhaseOn            = false;
+unsigned long lastMaxCheck   = 0;
+
+void setRgb(bool r, bool g, bool b) {
+  if (RGB_COMMON_ANODE) {
+    digitalWrite(RGB_R_PIN, r ? LOW : HIGH);
+    digitalWrite(RGB_G_PIN, g ? LOW : HIGH);
+    digitalWrite(RGB_B_PIN, b ? LOW : HIGH);
+  } else {
+    digitalWrite(RGB_R_PIN, r ? HIGH : LOW);
+    digitalWrite(RGB_G_PIN, g ? HIGH : LOW);
+    digitalWrite(RGB_B_PIN, b ? HIGH : LOW);
+  }
+}
+
+void setBuzzer(bool on) {
+  if (BUZZER_ACTIVE_LOW) {
+    digitalWrite(BUZZER_PIN, on ? LOW : HIGH);
+  } else {
+    digitalWrite(BUZZER_PIN, on ? HIGH : LOW);
+  }
+}
+
+void triggerShortBeepLocked(unsigned long durationMs = 80) {
+  shortBeepUntil = millis() + durationMs;
+}
 
 bool i2cDevicePresentLocked(uint8_t addr) {
   Wire.beginTransmission(addr);
@@ -446,6 +500,9 @@ void processSample(uint32_t ir, uint32_t red) {
       finger = nowFinger;
       resetHeartRate();
       resetSpo2();
+      if (finger) {
+        triggerShortBeepLocked(80);  // short confirmation beep when finger placed
+      }
       xSemaphoreGive(xStateMutex);
     }
   }
@@ -486,6 +543,20 @@ void samplePulseOximeter() {
     xSemaphoreGive(xI2cMutex);
     return;
   }
+  if (now - lastMaxCheck >= 500) {
+    lastMaxCheck = now;
+    if (!i2cDevicePresentLocked(0x57)) {
+      xSemaphoreGive(xI2cMutex);
+      if (xSemaphoreTake(xStateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        maxOk = false;
+        finger = false;
+        resetHeartRate();
+        resetSpo2();
+        xSemaphoreGive(xStateMutex);
+      }
+      return;
+    }
+  }
   pulseSensor.check();
   uint32_t irBatch[16];
   uint32_t redBatch[16];
@@ -517,6 +588,17 @@ void sampleTemperature() {
   }
   lastTemp = now;
 
+  if (!i2cDevicePresentLocked(Mlx90614Driver::DEFAULT_ADDR)) {
+    xSemaphoreGive(xI2cMutex);
+    if (xSemaphoreTake(xStateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+      mlxOk = false;
+      skinTempC = NAN;
+      ambTempC  = NAN;
+      xSemaphoreGive(xStateMutex);
+    }
+    return;
+  }
+
   float obj = mlx.readObjectTempC();
   float amb = mlx.readAmbientTempC();
   xSemaphoreGive(xI2cMutex);
@@ -546,6 +628,18 @@ void samplePower() {
     return;
   }
   lastPower = now;
+
+  if (!i2cDevicePresentLocked(Ina219Driver::DEFAULT_ADDR)) {
+    xSemaphoreGive(xI2cMutex);
+    if (xSemaphoreTake(xStateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+      inaOk = false;
+      busVoltageV = NAN;
+      currentMa   = NAN;
+      powerMw     = NAN;
+      xSemaphoreGive(xStateMutex);
+    }
+    return;
+  }
 
   float v = ina219.getBusVoltage_V();
   float i = ina219.getCurrent_mA();
@@ -704,12 +798,75 @@ void taskPulseOximeter(void *pvParameters) {
   }
 }
 
-// Priority 2 (medium): MLX90614 + INA219 custom I2C drivers, LCD, snapshot producer
+// Local RGB LED & Buzzer status:
+// 0 = Standby (Blue), 1 = Normal (Green), 2 = Warning (Yellow), 3 = Alert (Blinking Red + Buzzer)
+void updateAlerts() {
+  unsigned long now = millis();
+
+  bool sMaxOk, sFinger, sMlxOk;
+  byte sRateCount;
+  unsigned long sLastBeat, sLastSpo2, sShortBeepUntil;
+  int sBpmAvg;
+  int32_t sSpo2Value;
+  float sSkinTemp;
+
+  if (xSemaphoreTake(xStateMutex, pdMS_TO_TICKS(10)) != pdTRUE) return;
+  sMaxOk = maxOk; sFinger = finger; sRateCount = rateCount;
+  sLastBeat = lastBeat; sLastSpo2 = lastSpo2;
+  sBpmAvg = bpmAvg; sSpo2Value = spo2Value;
+  sMlxOk = mlxOk; sSkinTemp = skinTempC;
+  sShortBeepUntil = shortBeepUntil;
+  xSemaphoreGive(xStateMutex);
+
+  bool hrValid   = sMaxOk && sFinger && sRateCount == RATE_SIZE &&
+                   sLastBeat != 0 && (now - sLastBeat < BEAT_TIMEOUT_MS);
+  bool spo2Valid = sMaxOk && sFinger && sLastSpo2 != 0 &&
+                   (now - sLastSpo2 < SPO2_HOLD_MS);
+  bool tempValid = sMlxOk && !isnan(sSkinTemp);
+
+  int level = 0;  // Standby (Blue)
+  if (hrValid || spo2Valid) {
+    level = 1;    // Normal (Green)
+  }
+
+  // Warning (Yellow)
+  if ((hrValid   && (sBpmAvg < HR_WARN_LOW || sBpmAvg > HR_WARN_HIGH)) ||
+      (spo2Valid && sSpo2Value < SPO2_WARN_LOW) ||
+      (tempValid && sSkinTemp >= TEMP_WARN_C)) {
+    if (level < 2) level = 2;
+  }
+
+  // Alert (Blinking Red + Buzzer)
+  if ((hrValid   && (sBpmAvg < HR_ALERT_LOW || sBpmAvg > HR_ALERT_HIGH)) ||
+      (spo2Valid && sSpo2Value < SPO2_ALERT_LOW) ||
+      (tempValid && sSkinTemp >= TEMP_ALERT_C)) {
+    level = 3;
+  }
+
+  if (level == 3) {
+    if (now - lastBlinkMs >= 300) {
+      lastBlinkMs = now;
+      alertPhaseOn = !alertPhaseOn;
+    }
+    setRgb(alertPhaseOn, false, false);
+    setBuzzer(alertPhaseOn);
+  } else {
+    alertPhaseOn = false;
+    if (level == 0)      setRgb(false, false, true);  // Blue: standby / measuring
+    else if (level == 1) setRgb(false, true, false);  // Green: normal
+    else if (level == 2) setRgb(true, true, false);   // Yellow: warning
+
+    setBuzzer(now < sShortBeepUntil);                 // short beep on finger placed
+  }
+}
+
+// Priority 2 (medium): MLX90614 + INA219 custom I2C drivers, RGB/Buzzer alerts, LCD, snapshot producer
 void taskAuxSensorsLcd(void *pvParameters) {
   (void)pvParameters;
   for (;;) {
     sampleTemperature();
     samplePower();
+    updateAlerts();
     updateLcd();
     enqueueSnapshotToComms();
     vTaskDelay(pdMS_TO_TICKS(50));
@@ -740,7 +897,14 @@ void taskNetworkOta(void *pvParameters) {
 void setup() {
   Serial.begin(115200);
   delay(500);
-  Serial.printf("\n--- VSM sensor node %s (FreeRTOS + Custom I2C + OTA + ACK) ---\n", NODE_ID);
+  Serial.printf("\n--- VSM sensor node %s (FreeRTOS + Custom I2C + OTA + ACK + Alerts) ---\n", NODE_ID);
+
+  pinMode(RGB_R_PIN, OUTPUT);
+  pinMode(RGB_G_PIN, OUTPUT);
+  pinMode(RGB_B_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  setRgb(false, false, true);  // Blue on boot
+  setBuzzer(false);
 
   for (int i = 0; i < PENDING_QUEUE_SIZE; i++) pendingQueue[i].active = false;
 
@@ -757,6 +921,11 @@ void setup() {
   tryStartMaxLocked();
   tryStartMlxLocked();
   tryStartInaLocked();
+
+  // Short startup beep
+  setBuzzer(true);
+  delay(100);
+  setBuzzer(false);
 
   setupWifi();
   mqtt.setServer(MQTT_HOST, MQTT_PORT);

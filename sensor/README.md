@@ -22,6 +22,15 @@ I2C addresses: MAX30102 `0x57`, MLX90614 `0x5A`, INA219 `0x40`, LCD 2004
 `0x27` or `0x3F` (auto-detected). The bus runs at 100 kHz because the MLX90614
 does not support faster speeds.
 
+Local alert outputs (optional):
+
+| ESP32  | Module                     |
+| ------ | -------------------------- |
+| GPIO25 | RGB LED Red                |
+| GPIO26 | RGB LED Green              |
+| GPIO27 | RGB LED Blue               |
+| GPIO33 | Active Buzzer (I/O or SIG) |
+
 ## Build
 
 1. In the Arduino Library Manager install **SparkFun MAX3010x Pulse and

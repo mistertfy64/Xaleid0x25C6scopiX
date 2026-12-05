@@ -360,11 +360,10 @@ def test_dht11_reader_retries_rate_limits_and_handles_stale_cache():
     assert fake_dht.exited is True
 
 
-def test_proximity_servo_opens_at_10cm_holds_3s_and_returns_to_0():
+def test_proximity_servo_opens_at_20cm_holds_3s_and_returns_to_0():
     angles = []
     detached = []
     controller = pi_hardware.ProximityServoController(
-        threshold_cm=10.0,
         idle_angle=0.0,
         active_angle=90.0,
         hold_seconds=3.0,
@@ -375,27 +374,29 @@ def test_proximity_servo_opens_at_10cm_holds_3s_and_returns_to_0():
         detach_servo=lambda: detached.append(True),
     )
 
-    # Idle when distance > 10 cm or invalid
+    assert controller.threshold_cm == 20.0
+
+    # Idle when distance > 20 cm or invalid
     assert controller.step(25.0, now=0.0) == 0.0
     assert controller.step(None, now=0.5) == 0.0
     assert controller.step(0.0, now=0.6) == 0.0
     assert angles == []
 
-    # Object detected at exactly 10.0 cm -> move 0 -> 90 deg
-    assert controller.step(10.0, now=1.0) == 90.0
+    # Object detected at exactly 20.0 cm -> move 0 -> 90 deg
+    assert controller.step(20.0, now=1.0) == 90.0
     assert angles == [90.0]
 
-    # Staying within 10 cm does not re-command servo
-    assert controller.step(6.5, now=1.5) == 90.0
+    # Staying within 20 cm does not re-command servo
+    assert controller.step(12.5, now=1.5) == 90.0
     assert angles == [90.0]
 
-    # Object leaves (> 10 cm): must hold at 90 deg for 3.0 s
+    # Object leaves (> 20 cm): must hold at 90 deg for 3.0 s before closing
     assert controller.step(40.0, now=2.5) == 90.0
     assert controller.step(40.0, now=4.4) == 90.0
     assert angles == [90.0]
 
-    # Object briefly returns before 3.0 s elapses -> hold timer resets
-    assert controller.step(8.0, now=4.45) == 90.0
+    # Object briefly returns within 20 cm before 3.0 s elapses -> hold timer resets
+    assert controller.step(18.0, now=4.45) == 90.0
     assert controller.step(40.0, now=6.0) == 90.0
     assert angles == [90.0]
 

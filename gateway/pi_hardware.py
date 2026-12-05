@@ -14,7 +14,7 @@ Wiring (Raspberry Pi Zero 2 W, 40-pin header):
     Pin 17 (3.3V)    -> LV
 
   Servo #1:
-    Pin 32 (GPIO 12) -> PWM signal (0 deg idle, 90 deg when object <= 10 cm)
+    Pin 32 (GPIO 12) -> PWM signal (0 deg idle, 90 deg when object <= 20 cm)
 """
 import math
 import os
@@ -36,8 +36,8 @@ HCSR04_MAX_DISTANCE_M = 2.0
 SERVO_GPIO = 12
 SERVO_IDLE_ANGLE = 0.0
 SERVO_ACTIVE_ANGLE = 90.0
-PROXIMITY_THRESHOLD_CM = 10.0
-SERVO_HOLD_SECONDS = 3.0
+PROXIMITY_THRESHOLD_CM = float(os.environ.get("VSM_PROXIMITY_THRESHOLD_CM", "20.0"))
+SERVO_HOLD_SECONDS = float(os.environ.get("VSM_SERVO_HOLD_SECONDS", "3.0"))
 SERVO_POLL_INTERVAL_SECONDS = 0.1
 SERVO_SETTLE_SECONDS = 0.4
 SERVO_MIN_PULSE_MS = float(os.environ.get("VSM_SERVO_MIN_PULSE_MS", "0.5"))
@@ -163,7 +163,7 @@ class DHT11Reader:
 class ProximityServoController:
     """Monitors HC-SR04 distance and rotates Servo #1 from 0 deg to 90 deg.
 
-    When an object is detected within `threshold_cm` (default 10 cm), the servo
+    When an object is detected within `threshold_cm` (default 20 cm), the servo
     moves to `active_angle` (90 deg). Once the object leaves (> `threshold_cm`),
     the servo holds at 90 deg for `hold_seconds` (3 s) before returning to
     `idle_angle` (0 deg) and detaching PWM to prevent jitter.
