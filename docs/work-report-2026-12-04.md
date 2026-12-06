@@ -9,12 +9,13 @@
 ## 1. ภาพรวมสถาปัตยกรรมระบบ (System Architecture)
 
 ```mermaid
-flowchart LR
+flowchart TD
   subgraph Node["Sensor Node (ESP32 - FreeRTOS)"]
     S1["MAX30102 (HR/SpO2)"]
     S2["MLX90614 (Custom SMBus+CRC8)"]
     S3["INA219 (Custom I2C Reg Driver)"]
     LCD["LCD 20x4 I2C"]
+    ALERT["RGB LED + Active Buzzer (Local Alert)"]
     OTA["ArduinoOTA (E6)"]
     Q["Pending Retry Queue (32 slots)"]
   end
@@ -22,7 +23,8 @@ flowchart LR
   subgraph GW["Gateway (Raspberry Pi)"]
     MQTT["MQTT Broker + Collector"]
     DEDUP["Dedup Window (256/node) + ACK"]
-    PIHW["LM35/ADS1115 + DHT11 + HC-SR04 + Servo"]
+    DHT["DHT11 (Temp & Humidity)"]
+    PROX["HC-SR04 + Servo (Local Proximity Actuator)"]
     SQLITE["SQLite Spool (PRAGMA FULL)"]
     DISC["Discord Webhook Alerts"]
   end
@@ -34,9 +36,9 @@ flowchart LR
     UI["Web Dashboard (index.html / styles.css / app.js)"]
   end
 
-  Node -- "MQTT vsm/sensor/<node_id>" --> MQTT
-  DEDUP -- "MQTT vsm/ack/<node_id>" --> Q
-  MQTT --> DEDUP --> PIHW --> SQLITE
+  Node -- "MQTT vsm/sensor/{node_id}" --> MQTT
+  DEDUP -- "MQTT vsm/ack/{node_id}" --> Q
+  MQTT --> DEDUP --> DHT --> SQLITE
   SQLITE -- "HTTPS + Bearer Token + Backoff" --> API
   API --> DB
   API --> AI
