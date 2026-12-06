@@ -7,6 +7,7 @@
 - อ่านชีพจรและ SpO₂ จาก MAX30102 และอุณหภูมิผิวหนังจาก GY-906 MLX90614 ผ่าน I2C bus ความเร็ว 100 kHz (ถ้าไม่มี MLX90614 จะส่ง `body_temp: null` และลองเชื่อมต่อใหม่ทุก 10 วินาที)
 - ส่งข้อมูล JSON ทุก 2 วินาทีผ่าน Wi-Fi ไปยัง MQTT broker ของ Gateway บน topic `vsm/sensor/<node_id>` พร้อม `node_id`, `seq`, `finger` และ `uptime_ms`
 - แยกค่า Wi-Fi และ MQTT credentials ไว้ใน `sensor/node/secrets.h` (git-ignored; ดูตัวอย่างใน `sensor/node/secrets.example.h`)
+- มีระบบแจ้งเตือนบนตัวเครื่องด้วย RGB LED (`GPIO25/26/27`) และ Active Buzzer (`GPIO33`) แบ่ง 4 ระดับ (Standby / Normal / Warning / Alert) ตามเกณฑ์ HR, SpO₂ และอุณหภูมิ
 
 ### Gateway
 
@@ -34,6 +35,6 @@
 python -m pip install -r cloud/requirements-dev.txt
 python -m pip install -r gateway/requirements-dev.txt
 python -m pytest -q cloud/tests gateway/tests
-```
+
 
 การทำงานกับ Raspberry Pi/ADS1115 จริง, systemd บนอุปกรณ์จริง และการ build Docker image ยังต้องทดสอบในสภาพแวดล้อมปลายทาง

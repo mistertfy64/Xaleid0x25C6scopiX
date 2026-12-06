@@ -31,6 +31,15 @@ Local alert outputs (optional):
 | GPIO27 | RGB LED Blue               |
 | GPIO33 | Active Buzzer (I/O or SIG) |
 
+Alert states and thresholds (`updateAlerts()` in `node/node.ino`):
+
+| State               | RGB LED               | Active Buzzer             | Condition                                                     |
+| ------------------- | --------------------- | ------------------------- | ------------------------------------------------------------- |
+| Standby / Measuring | Blue                  | Single short beep on finger detection | No finger detected, or waiting for HR/SpO2 to stabilize       |
+| Normal              | Green                 | Silent                    | HR 60–100 bpm, SpO2 ≥ 95%, Temp < 37.5°C                      |
+| Warning             | Yellow (Red + Green)  | Silent                    | HR 50–59 or 101–120 bpm, SpO2 92–94%, Temp 37.5–38.4°C        |
+| Alert               | Blinking Red          | Rhythmic beeping          | HR < 50 or > 120 bpm, SpO2 < 92%, Temp ≥ 38.5°C               |
+
 ## Build
 
 1. In the Arduino Library Manager install **SparkFun MAX3010x Pulse and
@@ -49,21 +58,3 @@ Topic: `vsm/sensor/<node_id>`
 
 ```json
 {"node_id":"node-1","seq":12,"hr":72,"spo2":97,"body_temp":36.45,"amb_temp":28.10,"bus_v":5.01,"current_ma":123.4,"power_mw":618.2,"finger":true,"uptime_ms":123456}
-```
-
-| Field        | Meaning                                                                 |
-| ------------ | ----------------------------------------------------------------------- |
-| `node_id`    | Unique per physical node; the gateway keeps it in every reading         |
-| `seq`        | Counter since boot; gaps show lost messages (packet delivery rate)      |
-| `hr`         | Average of the last 4 beats in bpm, `null` without a stable signal      |
-| `spo2`       | Blood oxygen % (Maxim red/IR algorithm, 4 s window), `null` if unstable |
-| `body_temp`  | MLX90614 object temperature in °C (skin, not core temperature)          |
-| `amb_temp`   | MLX90614 ambient temperature around the sensor in °C                    |
-| `bus_v`      | INA219 bus voltage in V, `null` if INA219 is not connected              |
-| `current_ma` | INA219 current in mA, `null` if INA219 is not connected                 |
-| `power_mw`   | INA219 power in mW, `null` if INA219 is not connected                   |
-| `finger`     | Whether a finger is on the MAX30102                                     |
-| `uptime_ms`  | Milliseconds since boot                                                 |
-
-`hr` needs four detected beats with a finger held still, so it stays `null`
-for the first few seconds after placing a finger.
