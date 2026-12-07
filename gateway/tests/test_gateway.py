@@ -7,6 +7,7 @@ from gateway import gateway as gateway_module
 from gateway import pi_hardware
 
 
+# ทดสอบโหมดปกติ (single session): เก็บ 1 รอบ, เข้าคิว และรอ flush แบบ blocking
 def test_default_mode_runs_one_session_and_waits_for_upload(monkeypatch):
     events = []
     monkeypatch.setattr(
@@ -24,12 +25,14 @@ def test_default_mode_runs_one_session_and_waits_for_upload(monkeypatch):
     assert events == ["collect", "enqueue", ("flush", True)]
 
 
+# ทดสอบโหมด --loop: วนเก็บข้อมูลต่อเนื่องและ flush แบบ non-blocking จนกว่าจะหยุด
 def test_loop_mode_keeps_collecting_and_flushes_without_blocking(monkeypatch):
     events = []
 
     class StopLoop(Exception):
         pass
 
+    # จำลองการเก็บข้อมูลแล้วโยน StopLoop ในรอบที่ 3 เพื่อตัดลูปทดสอบ
     def collect(*_):
         events.append("collect")
         if events.count("collect") == 3:
@@ -54,6 +57,7 @@ def test_loop_mode_keeps_collecting_and_flushes_without_blocking(monkeypatch):
     ]
 
 
+# ทดสอบการอ่านค่า config ของ MQTT จาก environment variables และการ override ด้วยพารามิเตอร์
 def test_mqtt_config_reads_env_and_allows_cli_overrides(monkeypatch):
     monkeypatch.setenv("MQTT_BROKER_URL", "192.168.1.50")
     monkeypatch.setenv("MQTT_BROKER_PORT", "1884")
@@ -69,6 +73,7 @@ def test_mqtt_config_reads_env_and_allows_cli_overrides(monkeypatch):
     ) == ("127.0.0.1", 8883, "gateway", "secret", "vsm/sensor/node-1")
 
 
+# ทดสอบค่า default ของ port MQTT และกรณี validation เมื่อ URL หายหรือ port ไม่ถูกต้อง
 def test_mqtt_config_defaults_port_and_validates(monkeypatch):
     monkeypatch.delenv("MQTT_BROKER_URL", raising=False)
     monkeypatch.delenv("MQTT_BROKER_PORT", raising=False)
@@ -87,6 +92,7 @@ def test_mqtt_config_defaults_port_and_validates(monkeypatch):
         gateway_module.mqtt_config(broker_url="127.0.0.1", broker_port=70000)
 
 
+# สร้าง payload ตัวอย่างของ sensor node พร้อมรองรับการ override ค่าบางฟิลด์
 def _sensor_payload(**overrides):
     payload = {
         "node_id": "node-1",
@@ -105,6 +111,7 @@ def _sensor_payload(**overrides):
     return payload
 
 
+# ทดสอบการ parse payload ของเซ็นเซอร์ทั้งแบบมีค่าครบและแบบฟิลด์ที่ nullable เป็น None/false
 def test_parse_sensor_reading_accepts_full_and_nullable_sensor_fields():
     full = _sensor_payload()
     assert gateway_module.parse_sensor_reading(full) == full
@@ -124,6 +131,7 @@ def test_parse_sensor_reading_accepts_full_and_nullable_sensor_fields():
     assert gateway_module.parse_sensor_reading(nullable) == nullable
 
 
+# ทดสอบการปฏิเสธ payload ที่ขาดฟิลด์ ชนิดข้อมูลผิด หรือเป็น NaN/Inf
 @pytest.mark.parametrize(
     "mutator, match",
     [
@@ -149,6 +157,7 @@ def test_parse_sensor_reading_rejects_invalid_payloads(mutator, match):
         gateway_module.parse_sensor_reading(payload)
 
 
+# ทดสอบว่าข้อมูลจำลอง (--fake) มีรูปแบบตรงตาม schema และ seq เพิ่มทีละ 1
 def test_fake_reading_matches_sensor_payload_format():
     first = gateway_module.fake_reading()
     second = gateway_module.fake_reading()
@@ -158,6 +167,7 @@ def test_fake_reading_matches_sensor_payload_format():
     assert second["seq"] == first["seq"] + 1
 
 
+# ทดสอบ MqttSessionCollector ในโหมด single session: รวม batch ตาม n, เติมข้อมูลเสริม, flush แล้ว disconnect
 def test_mqtt_collector_batches_enriches_and_disconnects_in_single_session(monkeypatch):
     enqueued = []
     flushes = []
@@ -180,6 +190,7 @@ def test_mqtt_collector_batches_enriches_and_disconnects_in_single_session(monke
     collector.on_connect(fake_client, None, None, 0, None)
     assert subscribed == ["vsm/sensor/+"]
 
+    # Helper ส่งข้อความจำลองเข้า on_message ของ collector
     def send(payload, topic="vsm/sensor/node-1"):
         msg = SimpleNamespace(topic=topic, payload=payload.encode("utf-8"))
         collector.on_message(fake_client, None, msg)
@@ -229,6 +240,7 @@ def test_mqtt_collector_batches_enriches_and_disconnects_in_single_session(monke
     assert disconnected == [True]
 
 
+# ทดสอบ MqttSessionCollector ในโหมด loop: flush แบบ non-blocking หลายชุดโดยไม่ตัดการเชื่อมต่อ MQTT
 def test_mqtt_collector_loop_mode_flushes_non_blocking_without_disconnect(monkeypatch):
     enqueued = []
     flushes = []
@@ -257,6 +269,7 @@ def test_mqtt_collector_loop_mode_flushes_non_blocking_without_disconnect(monkey
     assert disconnected == []
 
 
+# ทดสอบคิว SQLite ว่าเก็บ session_id เดิมไว้ใช้ซ้ำทุกครั้งที่อัปโหลดล้มเหลวแล้วลองใหม่
 def test_queued_session_preserves_session_id_across_retries(tmp_path, monkeypatch):
     monkeypatch.setattr(gateway_module, "SPOOL_DIR", tmp_path)
     monkeypatch.setattr(gateway_module, "QUEUE_DB", tmp_path / "queue.sqlite3")
@@ -271,6 +284,7 @@ def test_queued_session_preserves_session_id_across_retries(tmp_path, monkeypatc
 
     seen_session_ids = []
 
+    # จำลองการอัปโหลดที่ล้มเหลวในครั้งแรกแล้วสำเร็จในครั้งถัดไป พร้อมเก็บ session_id ที่ได้รับ
     def flaky_upload(readings, session_id=None):
         seen_session_ids.append(session_id)
         if len(seen_session_ids) == 1:
@@ -289,6 +303,7 @@ def test_queued_session_preserves_session_id_across_retries(tmp_path, monkeypatc
     assert seen_session_ids[0] == seen_session_ids[1] == session_id
 
 
+# ทดสอบการเติมข้อมูลเสริมเมื่อไม่มี LM35 จะ fallback ไปใช้อุณหภูมิจาก DHT11 แทน
 def test_enrich_reading_falls_back_to_dht11_temp_when_lm35_unavailable(monkeypatch):
     monkeypatch.setattr(gateway_module, "read_machine_temp", lambda: None)
     monkeypatch.setattr(gateway_module, "read_dht11", lambda: (29.0, 64.0))
@@ -304,15 +319,18 @@ def test_enrich_reading_falls_back_to_dht11_temp_when_lm35_unavailable(monkeypat
     assert "servo_angle" not in reading
 
 
+# ทดสอบ DHT11Reader: retry เมื่ออ่านพลาด, rate-limit, stale cache และหมดอายุ cache
 def test_dht11_reader_retries_rate_limits_and_handles_stale_cache():
     now = [100.0]
 
+    # อุปกรณ์ DHT11 จำลองที่อ่านพลาดครั้งแรกหรือเมื่อเปิด fail และรองรับ exit()
     class FakeDHT:
         def __init__(self):
             self.calls = 0
             self.fail = False
             self.exited = False
 
+        # จำลองการอ่านค่าอุณหภูมิจากเซ็นเซอร์
         @property
         def temperature(self):
             self.calls += 1
@@ -320,10 +338,12 @@ def test_dht11_reader_retries_rate_limits_and_handles_stale_cache():
                 raise RuntimeError("checksum error")
             return 27.4
 
+        # จำลองการอ่านค่าความชื้นสัมพัทธ์
         @property
         def humidity(self):
             return 58.2
 
+        # บันทึกว่าถูกเรียกปิดการทำงานของอุปกรณ์แล้ว
         def exit(self):
             self.exited = True
 
@@ -360,6 +380,7 @@ def test_dht11_reader_retries_rate_limits_and_handles_stale_cache():
     assert fake_dht.exited is True
 
 
+# ทดสอบ ProximityServoController: กางที่ <= 20 cm, ค้างไว้ 3 วินาทีหลังวัตถุออก, รีเซ็ตเวลาเมื่อกลับเข้ามา และพับเก็บ/detach
 def test_proximity_servo_opens_at_20cm_holds_3s_and_returns_to_0():
     angles = []
     detached = []
@@ -410,6 +431,7 @@ def test_proximity_servo_opens_at_20cm_holds_3s_and_returns_to_0():
     assert detached == [True]
 
 
+# ทดสอบการประเมินระดับความรุนแรงของการแจ้งเตือน (None, warn, alert) จากค่า reading
 def test_evaluate_reading_alerts_levels():
     assert gateway_module.evaluate_reading_alerts(
         {"hr": 72, "spo2": 98, "body_temp": 36.6, "machine_temp": 32.0}
@@ -428,6 +450,7 @@ def test_evaluate_reading_alerts_levels():
     assert len(alerts) == 4
 
 
+# ทดสอบการส่งแจ้งเตือนไป Discord: ส่งตามระดับ, เคารพ cooldown, ยกระดับทันที และไม่ล้มเมื่อ network error
 def test_maybe_alert_discord_sends_respects_cooldown_and_handles_errors(monkeypatch):
     gateway_module._discord_last_alert_at.clear()
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/123/abc")
@@ -438,10 +461,13 @@ def test_maybe_alert_discord_sends_respects_cooldown_and_handles_errors(monkeypa
 
     posted = []
 
+    # Response จำลองที่ผ่านการตรวจสอบสถานะ HTTP
     class FakeResponse:
+        # จำลองว่า HTTP response ปกติไม่เกิด error
         def raise_for_status(self):
             return None
 
+    # บันทึกพารามิเตอร์ที่ส่งไปยัง requests.post และคืนค่า FakeResponse
     def fake_post(url, json=None, timeout=None, verify=None):
         posted.append((url, json, timeout, verify))
         return FakeResponse()
@@ -489,6 +515,7 @@ def test_maybe_alert_discord_sends_respects_cooldown_and_handles_errors(monkeypa
     assert gateway_module.maybe_alert_discord(crit_reading) is False
 
 
+# ทดสอบว่า Discord alert จะไม่ทำงานหากไม่ได้ตั้ง webhook URL หรือใช้โปรโตคอลที่ไม่ใช่ HTTPS
 def test_maybe_alert_discord_disabled_when_env_missing_or_http(monkeypatch):
     gateway_module._discord_last_alert_at.clear()
     crit_reading = {"node_id": "node-1", "hr": 130, "spo2": 88, "body_temp": 39.0, "machine_temp": 31.0}
@@ -500,6 +527,7 @@ def test_maybe_alert_discord_disabled_when_env_missing_or_http(monkeypatch):
     assert gateway_module.maybe_alert_discord(crit_reading) is False
 
 
+# ทดสอบการส่ง MQTT ACK (QoS 1), กรองข้อมูลซ้ำจาก node เดิมแต่ส่ง ACK ซ้ำให้ และรวมข้อมูลข้าม node ได้
 def test_mqtt_collector_publishes_ack_and_deduplicates_retries(monkeypatch):
     enqueued = []
     published = []
@@ -520,6 +548,7 @@ def test_mqtt_collector_publishes_ack_and_deduplicates_retries(monkeypatch):
     collector.on_connect(fake_client, None, None, 0, None)
     assert subscribed == [("vsm/sensor/+", 1)]
 
+    # Helper จำลองการรับข้อความ MQTT จาก payload dict ตาม node_id
     def send(payload):
         msg = SimpleNamespace(topic=f"vsm/sensor/{payload['node_id']}", payload=json.dumps(payload).encode("utf-8"))
         collector.on_message(fake_client, None, msg)
@@ -542,6 +571,7 @@ def test_mqtt_collector_publishes_ack_and_deduplicates_retries(monkeypatch):
     assert published[2] == ("vsm/ack/node-2", {"node_id": "node-2", "seq": 5}, 1)
 
 
+# ทดสอบเมื่อ flush_queue อัปโหลดสำเร็จและ cloud ตอบกลับ ai_decision ระดับ high จะส่ง AI alert ไป Discord
 def test_flush_queue_triggers_closed_loop_ai_discord_alert(tmp_path, monkeypatch):
     monkeypatch.setattr(gateway_module, "SPOOL_DIR", tmp_path)
     monkeypatch.setattr(gateway_module, "QUEUE_DB", tmp_path / "queue.sqlite3")
@@ -569,7 +599,9 @@ def test_flush_queue_triggers_closed_loop_ai_discord_alert(tmp_path, monkeypatch
 
     posted = []
 
+    # Response จำลองสำหรับคำขอส่ง webhook ของ AI alert
     class FakeResp:
+        # จำลองว่า HTTP response ปกติไม่เกิด error
         def raise_for_status(self):
             return None
 

@@ -10,13 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+# Fixture โหลด main.py ของฝั่ง cloud แบบแยก module ต่อเทสต์และสร้าง TestClient พร้อม DB ชั่วคราว
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("VSM_DB", str(tmp_path / "test.db"))
     monkeypatch.setenv("VSM_ENV", "production")
     monkeypatch.setenv("VSM_CORS_ORIGINS", "https://dashboard.example.test")
-    monkeypatch.setenv("GOOGLE_API_KEY", "")
-    monkeypatch.setenv("GEMINI_API_KEY", "")
     backend_path = Path(__file__).resolve().parents[1] / "main.py"
     module_name = f"cloud_main_test_{uuid.uuid4().hex}"
     spec = importlib.util.spec_from_file_location(module_name, backend_path)
@@ -30,10 +29,12 @@ def api(tmp_path, monkeypatch):
         sys.modules.pop(module_name, None)
 
 
+# สร้างผู้ใช้ทดสอบเริ่มต้น (alice) ในฐานข้อมูลของ backend
 def create_user(backend):
     backend.add_user("alice", "correct-horse")
 
 
+# ยิงคำขอ /login เพื่อขอ token ตามประเภท client ("gateway" หรือ "viewer")
 def login(client, kind="gateway"):
     return client.post(
         "/login",
@@ -41,6 +42,7 @@ def login(client, kind="gateway"):
     )
 
 
+# ทดสอบการเข้าสู่ระบบ /login ทั้งกรณีรหัสผ่านถูก (ได้ token) และรหัสผ่านผิด
 def test_login_success_and_failure(api):
     backend, client = api
     create_user(backend)
@@ -59,6 +61,7 @@ def test_login_success_and_failure(api):
     assert failure.json() == {"success": False}
 
 
+# ทดสอบว่า gateway token ใช้ได้ครั้งเดียว และถูกเผา/ยกเลิกหลังอัปโหลดข้อมูลสำเร็จ
 def test_gateway_token_is_consumed_after_upload(api):
     backend, client = api
     create_user(backend)
@@ -73,6 +76,7 @@ def test_gateway_token_is_consumed_after_upload(api):
     assert client.post("/measurements", json=payload).status_code == 401
 
 
+# ทดสอบว่าหากส่ง userID ไม่ตรงกับ token จะถูกปฏิเสธ (401) โดยยังไม่เผา token ทิ้ง
 def test_wrong_user_id_is_rejected_without_consuming_token(api):
     backend, client = api
     create_user(backend)
@@ -88,6 +92,7 @@ def test_wrong_user_id_is_rejected_without_consuming_token(api):
     assert client.post("/measurements", json=payload).status_code == 200
 
 
+# ทดสอบว่า viewer token สามารถนำมาเรียกดู /measurements ซ้ำได้หลายครั้งภายในอายุ token
 def test_viewer_token_can_be_reused(api):
     backend, client = api
     create_user(backend)
@@ -105,6 +110,7 @@ def test_viewer_token_can_be_reused(api):
     assert first.json()["measurements"] == second.json()["measurements"] == []
 
 
+# ทดสอบว่า token ที่หมดอายุ (เกิน TOKEN_TTL) จะถูกปฏิเสธด้วยสถานะ 401
 def test_expired_token_is_rejected(api):
     backend, client = api
     create_user(backend)
@@ -125,6 +131,7 @@ def test_expired_token_is_rejected(api):
     assert response.status_code == 401
 
 
+# ทดสอบการป้องกันข้อมูลซ้ำเมื่อส่ง session_id เดิมซ้ำ และตรวจว่าเก็บใน DB เพียง 1 ชุด
 def test_duplicate_session_id_is_deduplicated(api):
     backend, client = api
     create_user(backend)
@@ -166,6 +173,7 @@ def test_duplicate_session_id_is_deduplicated(api):
     assert len(fetched.json()["measurements"]) == 1
 
 
+# ทดสอบว่า endpoint /analyze บังคับต้องมี viewer token ที่ถูกต้อง (ไม่มี token ได้ 401)
 def test_analyze_requires_viewer_token(api):
     backend, client = api
     create_user(backend)
@@ -173,6 +181,7 @@ def test_analyze_requires_viewer_token(api):
     assert response.status_code == 401
 
 
+# ทดสอบการวิเคราะห์แบบ rule-based fallback และการกรองข้อมูลตาม node_id ใน /analyze
 def test_analyze_rule_based_fallback_and_node_filter(api, monkeypatch):
     backend, client = api
     create_user(backend)
@@ -220,6 +229,7 @@ def test_analyze_rule_based_fallback_and_node_filter(api, monkeypatch):
     assert data2["sample_count"] == 2
 
 
+# ทดสอบว่า /analyze เรียกใช้ summarize_with_gemini และคืน source="gemini" เมื่อตั้งค่า Gemini ไว้
 def test_analyze_uses_gemini_when_configured(api, monkeypatch):
     backend, client = api
     create_user(backend)
@@ -251,6 +261,7 @@ def test_analyze_uses_gemini_when_configured(api, monkeypatch):
     assert body["summary"] == "สรุปจาก Gemini: สัญญาณชีพปกติทั้งหมด"
 
 
+# ทดสอบลำดับความสำคัญของ env var สำหรับ API key (GOOGLE_API_KEY สำคัญกว่า GEMINI_API_KEY)
 def test_google_api_key_env_var_precedence(api, monkeypatch):
     backend, _ = api
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
@@ -264,6 +275,7 @@ def test_google_api_key_env_var_precedence(api, monkeypatch):
     assert backend._get_google_api_key() == "google-primary-key"
 
 
+# ทดสอบว่า /analyze/chat ต้องยืนยันตัวตน (401) และปฏิเสธข้อความว่าง/ช่องว่างล้วน (400)
 def test_analyze_chat_requires_auth_and_non_empty_message(api):
     backend, client = api
     create_user(backend)
@@ -280,6 +292,7 @@ def test_analyze_chat_requires_auth_and_non_empty_message(api):
     assert empty.status_code == 400
 
 
+# ทดสอบการถาม-ตอบใน /analyze/chat ทั้งแบบ rule-based fallback และแบบส่ง history ให้ Gemini
 def test_analyze_chat_fallback_and_gemini_follow_up(api, monkeypatch):
     backend, client = api
     create_user(backend)
@@ -315,6 +328,7 @@ def test_analyze_chat_fallback_and_gemini_follow_up(api, monkeypatch):
 
     seen = {}
 
+    # ดักจับพารามิเตอร์ที่ส่งให้ answer_health_question_with_gemini แล้วคืนคำตอบจำลอง
     def fake_answer(question, analysis, recent_readings, history, node_id=None):
         seen["question"] = question
         seen["history_len"] = len(history)
@@ -346,6 +360,7 @@ def test_analyze_chat_fallback_and_gemini_follow_up(api, monkeypatch):
     }
 
 
+# ทดสอบ rate limit ของ endpoint AI (/analyze และ /analyze/chat) เมื่อเรียกเกินกำหนดจะได้ 429 + Retry-After
 def test_ai_endpoints_are_rate_limited(api, monkeypatch):
     backend, client = api
     create_user(backend)
@@ -372,6 +387,7 @@ def test_ai_endpoints_are_rate_limited(api, monkeypatch):
     assert "Retry-After" in limited.headers
 
 
+# ทดสอบโหมด production ว่า /config คืน testing=False และจำกัด CORS เฉพาะ origin ที่อนุญาต
 def test_env_production_default_has_strict_cors(api):
     _, client = api
     cfg = client.get("/config")
@@ -397,6 +413,7 @@ def test_env_production_default_has_strict_cors(api):
     assert allowed.headers.get("access-control-allow-origin") == "https://dashboard.example.test"
 
 
+# ทดสอบโหมด testing ว่า /config คืน testing=True และเปิด CORS แบบ wildcard (*) ได้
 def test_env_testing_relaxes_cors_and_exposes_testing_config(tmp_path, monkeypatch):
     monkeypatch.setenv("VSM_DB", str(tmp_path / "test_env.db"))
     monkeypatch.setenv("VSM_ENV", "testing")
@@ -427,6 +444,7 @@ def test_env_testing_relaxes_cors_and_exposes_testing_config(tmp_path, monkeypat
         sys.modules.pop(module_name, None)
 
 
+# ทดสอบว่า POST /measurements คืนผล ai_decision (action="alert", risk_level="high") เมื่อค่าผิดปกติรุนแรง
 def test_post_measurements_returns_closed_loop_ai_decision(api, monkeypatch):
     backend, client = api
     create_user(backend)
