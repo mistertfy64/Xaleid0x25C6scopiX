@@ -507,6 +507,9 @@ def _get_google_api_key() -> str:
     )
 
 
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+
 def _call_gemini(
     contents: list[dict[str, Any]],
     system_instruction: Optional[str] = None,
@@ -515,7 +518,7 @@ def _call_gemini(
     api_key = _get_google_api_key()
     if not api_key:
         return None
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
     payload_dict: dict[str, Any] = {
         "contents": contents,
         "generationConfig": {"temperature": 0.3, "maxOutputTokens": max_output_tokens},
@@ -538,7 +541,16 @@ def _call_gemini(
         parts = payload.get("candidates", [{}])[0].get("content", {}).get("parts", [])
         text = "".join(part.get("text", "") for part in parts).strip()
         return text or None
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, IndexError):
+    except urllib.error.HTTPError as error:
+        err_body = ""
+        try:
+            err_body = error.read().decode("utf-8", errors="ignore")[:300]
+        except Exception:
+            pass
+        print(f"Gemini API HTTP {error.code} (model={model}): {err_body}", file=sys.stderr)
+        return None
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, IndexError) as error:
+        print(f"Gemini API request failed (model={model}): {error}", file=sys.stderr)
         return None
 
 
