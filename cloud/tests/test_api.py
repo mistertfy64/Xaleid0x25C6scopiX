@@ -15,6 +15,8 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("VSM_DB", str(tmp_path / "test.db"))
     monkeypatch.setenv("VSM_ENV", "production")
     monkeypatch.setenv("VSM_CORS_ORIGINS", "https://dashboard.example.test")
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
     backend_path = Path(__file__).resolve().parents[1] / "main.py"
     module_name = f"cloud_main_test_{uuid.uuid4().hex}"
     spec = importlib.util.spec_from_file_location(module_name, backend_path)
