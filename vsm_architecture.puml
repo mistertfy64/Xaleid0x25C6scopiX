@@ -1,0 +1,71 @@
+@startuml vsm_system_architecture
+skinparam componentStyle rectangle
+skinparam linetype ortho
+skinparam shadowing false
+skinparam defaultFontName sans-serif
+
+package "Sensor Node (ESP32 - FreeRTOS)" as sensor_node {
+  [MLX90614 (Custom SMBus+CRC8)] as mlx
+  [MAX30102 (HR/SpO2)] as max
+  [INA219 (Custom I2C Reg Driver)] as ina
+  [Pending Retry Queue (32 slots)] as retry_q
+  [LCD 20x4 I2C] as lcd
+  [ArduinoOTA (E6)] as ota
+  [RGB LED + Active Buzzer (Local Alert)] as alert
+}
+
+[MQTT vsm/sensor/{node_id}] as topic_sensor
+[MQTT vsm/ack/{node_id}] as topic_ack
+
+package "Gateway (Raspberry Pi)" as gateway {
+  [MQTT Broker + Collector] as broker
+  [HC-SR04 + Servo (Local Proximity Actuator)] as servo
+  [Dedup Window (256/node) + ACK] as dedup
+  [DHT11 (Temp & Humidity)] as dht11
+  [SQLite Spool (PRAGMA FULL)] as spool
+  [Discord Webhook Alerts] as discord
+}
+
+[HTTPS + Bearer Token + Backoff] as link_https_token
+[ai_decision (alert/monitor/normal)] as link_ai_decision
+
+package "Cloud & Dashboard (FastAPI + Docker)" as cloud {
+  [Web Dashboard (index.html / styles.css / app.js)] as web_dash
+  [HTTPS (or HTTP in VSM_ENV=testing)] as link_web_proto
+  [FastAPI (/login, /measurements, /analyze, /analyze/chat, /config)] as fastapi
+  [SQLite (Idempotent session_id)] as cloud_sqlite
+  [Google Gemini AI (Non-clinical + Closed-loop)] as gemini
+}
+
+' Sensor Node -> MQTT Sensor Topic -> Gateway
+sensor_node --> topic_sensor
+topic_sensor --> broker
+
+' Gateway internal flow
+broker --> dedup
+dedup --> dht11
+dht11 --> spool
+servo --> spool
+spool --> discord
+
+' ACK loop: Dedup -> MQTT ACK Topic -> Pending Retry Queue
+dedup --> topic_ack
+topic_ack --> retry_q
+
+' Spool -> Cloud FastAPI
+spool --> link_https_token
+link_https_token --> fastapi
+
+' Web Dashboard -> FastAPI
+web_dash --> link_web_proto
+link_web_proto --> fastapi
+
+' FastAPI -> SQLite & Google Gemini AI
+fastapi --> cloud_sqlite
+fastapi --> gemini
+
+' Closed-loop AI decision back to SQLite Spool
+gemini --> link_ai_decision
+link_ai_decision --> spool
+
+@enduml
